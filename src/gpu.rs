@@ -1,0 +1,417 @@
+//! Thin WebGL2 renderer: one lit shader, one depth shader, one shadow map.
+
+use glam::{Mat3, Mat4, Vec3};
+use wasm_bindgen::JsCast;
+use web_sys::{
+    WebGl2RenderingContext as Gl, WebGlBuffer, WebGlFramebuffer, WebGlProgram, WebGlShader,
+    WebGlTexture, WebGlUniformLocation, WebGlVertexArrayObject,
+};
+
+use crate::geom::MeshData;
+
+pub const SHADOW_SIZE: i32 = 2048;
+
+const COLOR_VS: &str = r#"#version 300 es
+precision highp float;
+
+layout(location = 0) in vec3 a_pos;
+layout(location = 1) in vec3 a_normal;
+layout(location = 2) in vec3 a_color;
+
+uniform mat4 u_mvp;
+uniform mat4 u_model;
+uniform mat4 u_light_vp;
+uniform mat3 u_normal_mat;
+
+out vec3 v_normal;
+out vec3 v_color;
+out vec3 v_world;
+out vec4 v_shadow_clip;
+
+void main() {
+    vec4 world = u_model * vec4(a_pos, 1.0);
+    v_world = world.xyz;
+    v_normal = u_normal_mat * a_normal;
+    v_color = a_color;
+    v_shadow_clip = u_light_vp * world;
+    gl_Position = u_mvp * vec4(a_pos, 1.0);
+}
+"#;
+
+const COLOR_FS: &str = r#"#version 300 es
+precision highp float;
+precision highp sampler2DShadow;
+
+in vec3 v_normal;
+in vec3 v_color;
+in vec3 v_world;
+in vec4 v_shadow_clip;
+
+uniform sampler2DShadow u_shadow;
+uniform vec3 u_light_dir;
+uniform vec3 u_camera;
+uniform vec3 u_fog_color;
+uniform vec2 u_shadow_texel;
+uniform float u_mode;
+
+out vec4 frag_color;
+
+float shadow_visibility(vec4 clip) {
+    vec3 p = clip.xyz / clip.w;
+    p = p * 0.5 + 0.5;
+    if (p.x < 0.0 || p.x > 1.0 || p.y < 0.0 || p.y > 1.0 || p.z > 1.0) {
+        return 1.0;
+    }
+    // A little bias, plus a 3x3 PCF, keeps the stylised shadows soft.
+    float bias = 0.0022;
+    float sum = 0.0;
+    for (int x = -1; x <= 1; x++) {
+        for (int y = -1; y <= 1; y++) {
+            vec2 uv = p.xy + vec2(float(x), float(y)) * u_shadow_texel * 1.4;
+            sum += texture(u_shadow, vec3(uv, p.z - bias));
+        }
+    }
+    return sum / 9.0;
+}
+
+void main() {
+    vec3 albedo = pow(clamp(v_color, 0.0, 1.0), vec3(2.2));
+    vec3 color;
+    if (u_mode > 1.5) {
+        vec3 dir = normalize(v_world - u_camera);
+        vec3 sun_dir = normalize(u_light_dir);
+        float sun = pow(max(dot(dir, sun_dir), 0.0), 160.0);
+        float glow = pow(max(dot(dir, sun_dir), 0.0), 7.0);
+        color = albedo;
+        color += vec3(1.0, 0.96, 0.84) * sun;
+        color += vec3(1.0, 0.78, 0.52) * glow * 0.28;
+    } else {
+        if (u_mode < 0.5) {
+            vec3 n = normalize(v_normal);
+            vec3 l = normalize(u_light_dir);
+            float ndotl = max(dot(n, l), 0.0);
+            float hemi = clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
+            vec3 ambient = mix(vec3(0.30, 0.28, 0.20), vec3(0.40, 0.48, 0.52), hemi);
+            float vis = shadow_visibility(v_shadow_clip);
+            vec3 sun = vec3(1.05, 0.98, 0.86) * ndotl * vis;
+            color = albedo * (ambient + sun);
+            vec3 view = normalize(u_camera - v_world);
+            float spec = pow(max(dot(n, normalize(l + view)), 0.0), 56.0) * vis;
+            color += spec * 0.08 * vec3(1.0, 0.98, 0.94);
+        } else {
+            color = albedo;
+        }
+        float dist = distance(v_world, u_camera);
+        float fog = smoothstep(58.0, 145.0, dist);
+        color = mix(color, pow(u_fog_color, vec3(2.2)), fog);
+    }
+    frag_color = vec4(pow(max(color, vec3(0.0)), vec3(1.0 / 2.2)), 1.0);
+}
+"#;
+
+const DEPTH_VS: &str = r#"#version 300 es
+precision highp float;
+layout(location = 0) in vec3 a_pos;
+uniform mat4 u_mvp;
+void main() {
+    gl_Position = u_mvp * vec4(a_pos, 1.0);
+}
+"#;
+
+const DEPTH_FS: &str = r#"#version 300 es
+precision highp float;
+void main() {}
+"#;
+
+pub struct GpuMesh {
+    vao: WebGlVertexArrayObject,
+    index_count: i32,
+}
+
+struct ColorProgram {
+    program: WebGlProgram,
+    mvp: WebGlUniformLocation,
+    model: WebGlUniformLocation,
+    normal_mat: WebGlUniformLocation,
+    light_vp: WebGlUniformLocation,
+    light_dir: WebGlUniformLocation,
+    camera: WebGlUniformLocation,
+    fog: WebGlUniformLocation,
+    mode: WebGlUniformLocation,
+    shadow: WebGlUniformLocation,
+    shadow_texel: WebGlUniformLocation,
+}
+
+pub struct Renderer {
+    gl: Gl,
+    color: ColorProgram,
+    depth_program: WebGlProgram,
+    depth_mvp: WebGlUniformLocation,
+    shadow_fb: WebGlFramebuffer,
+    shadow_tex: WebGlTexture,
+}
+
+pub struct FrameUniforms {
+    pub view_proj: Mat4,
+    pub light_vp: Mat4,
+    pub light_dir: Vec3,
+    pub camera: Vec3,
+    pub fog: [f32; 3],
+}
+
+impl Renderer {
+    pub fn new(gl: Gl) -> Result<Self, wasm_bindgen::JsValue> {
+        let color_program = link(&gl, COLOR_VS, COLOR_FS)?;
+        let depth_program = link(&gl, DEPTH_VS, DEPTH_FS)?;
+        gl.use_program(Some(&color_program));
+        let color = ColorProgram {
+            mvp: loc(&gl, &color_program, "u_mvp")?,
+            model: loc(&gl, &color_program, "u_model")?,
+            normal_mat: loc(&gl, &color_program, "u_normal_mat")?,
+            light_vp: loc(&gl, &color_program, "u_light_vp")?,
+            light_dir: loc(&gl, &color_program, "u_light_dir")?,
+            camera: loc(&gl, &color_program, "u_camera")?,
+            fog: loc(&gl, &color_program, "u_fog_color")?,
+            mode: loc(&gl, &color_program, "u_mode")?,
+            shadow: loc(&gl, &color_program, "u_shadow")?,
+            shadow_texel: loc(&gl, &color_program, "u_shadow_texel")?,
+            program: color_program,
+        };
+        gl.use_program(Some(&depth_program));
+        let depth_mvp = loc(&gl, &depth_program, "u_mvp")?;
+
+        let shadow_tex = gl
+            .create_texture()
+            .ok_or_else(|| wasm_bindgen::JsValue::from_str("could not create shadow texture"))?;
+        gl.bind_texture(Gl::TEXTURE_2D, Some(&shadow_tex));
+        gl.tex_image_2d_with_i32_and_i32_and_i32_and_format_and_type_and_opt_u8_array(
+            Gl::TEXTURE_2D,
+            0,
+            Gl::DEPTH_COMPONENT24 as i32,
+            SHADOW_SIZE,
+            SHADOW_SIZE,
+            0,
+            Gl::DEPTH_COMPONENT,
+            Gl::UNSIGNED_INT,
+            None,
+        )?;
+        gl.tex_parameteri(Gl::TEXTURE_2D, Gl::TEXTURE_MIN_FILTER, Gl::LINEAR as i32);
+        gl.tex_parameteri(Gl::TEXTURE_2D, Gl::TEXTURE_MAG_FILTER, Gl::LINEAR as i32);
+        gl.tex_parameteri(Gl::TEXTURE_2D, Gl::TEXTURE_WRAP_S, Gl::CLAMP_TO_EDGE as i32);
+        gl.tex_parameteri(Gl::TEXTURE_2D, Gl::TEXTURE_WRAP_T, Gl::CLAMP_TO_EDGE as i32);
+        gl.tex_parameteri(
+            Gl::TEXTURE_2D,
+            Gl::TEXTURE_COMPARE_MODE,
+            Gl::COMPARE_REF_TO_TEXTURE as i32,
+        );
+        gl.tex_parameteri(Gl::TEXTURE_2D, Gl::TEXTURE_COMPARE_FUNC, Gl::LEQUAL as i32);
+
+        let shadow_fb = gl.create_framebuffer().ok_or_else(|| {
+            wasm_bindgen::JsValue::from_str("could not create shadow framebuffer")
+        })?;
+        gl.bind_framebuffer(Gl::FRAMEBUFFER, Some(&shadow_fb));
+        gl.framebuffer_texture_2d(
+            Gl::FRAMEBUFFER,
+            Gl::DEPTH_ATTACHMENT,
+            Gl::TEXTURE_2D,
+            Some(&shadow_tex),
+            0,
+        );
+        let draw_buffers = js_sys::Uint32Array::new_with_length(1);
+        draw_buffers.set_index(0, Gl::NONE);
+        gl.draw_buffers(draw_buffers.unchecked_ref());
+        let status = gl.check_framebuffer_status(Gl::FRAMEBUFFER);
+        if status != Gl::FRAMEBUFFER_COMPLETE {
+            return Err(wasm_bindgen::JsValue::from_str(&format!(
+                "shadow framebuffer incomplete ({status})"
+            )));
+        }
+        gl.bind_framebuffer(Gl::FRAMEBUFFER, None);
+        gl.bind_texture(Gl::TEXTURE_2D, None);
+
+        gl.enable(Gl::DEPTH_TEST);
+        gl.depth_func(Gl::LEQUAL);
+        gl.enable(Gl::CULL_FACE);
+        gl.cull_face(Gl::BACK);
+        gl.clear_color(0.62, 0.78, 0.90, 1.0);
+
+        Ok(Self {
+            gl,
+            color,
+            depth_program,
+            depth_mvp,
+            shadow_fb,
+            shadow_tex,
+        })
+    }
+
+    pub fn upload(&self, mesh: &MeshData) -> Result<GpuMesh, wasm_bindgen::JsValue> {
+        let gl = &self.gl;
+        let vao = gl
+            .create_vertex_array()
+            .ok_or_else(|| wasm_bindgen::JsValue::from_str("could not create vertex array"))?;
+        let vbo = gl
+            .create_buffer()
+            .ok_or_else(|| wasm_bindgen::JsValue::from_str("could not create vertex buffer"))?;
+        let ibo = gl
+            .create_buffer()
+            .ok_or_else(|| wasm_bindgen::JsValue::from_str("could not create index buffer"))?;
+
+        gl.bind_vertex_array(Some(&vao));
+        gl.bind_buffer(Gl::ARRAY_BUFFER, Some(&vbo));
+        let vertices = js_sys::Float32Array::new_with_length(mesh.vertices.len() as u32);
+        vertices.copy_from(&mesh.vertices);
+        gl.buffer_data_with_array_buffer_view(Gl::ARRAY_BUFFER, &vertices, Gl::STATIC_DRAW);
+
+        gl.bind_buffer(Gl::ELEMENT_ARRAY_BUFFER, Some(&ibo));
+        let indices = js_sys::Uint32Array::new_with_length(mesh.indices.len() as u32);
+        indices.copy_from(&mesh.indices);
+        gl.buffer_data_with_array_buffer_view(Gl::ELEMENT_ARRAY_BUFFER, &indices, Gl::STATIC_DRAW);
+
+        let stride = 9 * 4;
+        gl.enable_vertex_attrib_array(0);
+        gl.vertex_attrib_pointer_with_i32(0, 3, Gl::FLOAT, false, stride, 0);
+        gl.enable_vertex_attrib_array(1);
+        gl.vertex_attrib_pointer_with_i32(1, 3, Gl::FLOAT, false, stride, 12);
+        gl.enable_vertex_attrib_array(2);
+        gl.vertex_attrib_pointer_with_i32(2, 3, Gl::FLOAT, false, stride, 24);
+        gl.bind_vertex_array(None);
+
+        // Keep the buffers alive via the VAO; also stash them on the JS objects
+        // so a strict GC cannot collect buffers still referenced by the VAO.
+        let _keep_alive: (WebGlBuffer, WebGlBuffer) = (vbo, ibo);
+        std::mem::forget(_keep_alive);
+
+        Ok(GpuMesh {
+            vao,
+            index_count: mesh.indices.len() as i32,
+        })
+    }
+
+    pub fn begin_shadow(&self) {
+        let gl = &self.gl;
+        gl.bind_framebuffer(Gl::FRAMEBUFFER, Some(&self.shadow_fb));
+        gl.viewport(0, 0, SHADOW_SIZE, SHADOW_SIZE);
+        gl.clear(Gl::DEPTH_BUFFER_BIT);
+        gl.enable(Gl::POLYGON_OFFSET_FILL);
+        gl.polygon_offset(2.0, 3.0);
+        gl.cull_face(Gl::BACK);
+        gl.use_program(Some(&self.depth_program));
+        // The shadow texture is the draw target; it must not stay bound.
+        gl.active_texture(Gl::TEXTURE0);
+        gl.bind_texture(Gl::TEXTURE_2D, None);
+    }
+
+    pub fn draw_depth(&self, mesh: &GpuMesh, mvp: &Mat4) {
+        let gl = &self.gl;
+        gl.uniform_matrix4fv_with_f32_array(Some(&self.depth_mvp), false, &mvp.to_cols_array());
+        gl.bind_vertex_array(Some(&mesh.vao));
+        gl.draw_elements_with_i32(Gl::TRIANGLES, mesh.index_count, Gl::UNSIGNED_INT, 0);
+    }
+
+    pub fn begin_color(&self, width: i32, height: i32, uniforms: &FrameUniforms) {
+        let gl = &self.gl;
+        gl.bind_framebuffer(Gl::FRAMEBUFFER, None);
+        gl.viewport(0, 0, width, height);
+        gl.disable(Gl::POLYGON_OFFSET_FILL);
+        gl.cull_face(Gl::BACK);
+        gl.clear(Gl::COLOR_BUFFER_BIT | Gl::DEPTH_BUFFER_BIT);
+        gl.use_program(Some(&self.color.program));
+        gl.uniform_matrix4fv_with_f32_array(
+            Some(&self.color.light_vp),
+            false,
+            &uniforms.light_vp.to_cols_array(),
+        );
+        gl.uniform3f(
+            Some(&self.color.light_dir),
+            uniforms.light_dir.x,
+            uniforms.light_dir.y,
+            uniforms.light_dir.z,
+        );
+        gl.uniform3f(
+            Some(&self.color.camera),
+            uniforms.camera.x,
+            uniforms.camera.y,
+            uniforms.camera.z,
+        );
+        gl.uniform3f(
+            Some(&self.color.fog),
+            uniforms.fog[0],
+            uniforms.fog[1],
+            uniforms.fog[2],
+        );
+        let texel = 1.0 / SHADOW_SIZE as f32;
+        gl.uniform2f(Some(&self.color.shadow_texel), texel, texel);
+        gl.uniform1i(Some(&self.color.shadow), 0);
+        gl.active_texture(Gl::TEXTURE0);
+        gl.bind_texture(Gl::TEXTURE_2D, Some(&self.shadow_tex));
+    }
+
+    pub fn draw_color(&self, mesh: &GpuMesh, model: &Mat4, view_proj: &Mat4, mode: f32) {
+        let gl = &self.gl;
+        // The sky dome is wound outward and viewed from inside.
+        gl.cull_face(if mode > 1.5 { Gl::FRONT } else { Gl::BACK });
+        let mvp = *view_proj * *model;
+        let normal = Mat3::from_mat4(model.inverse().transpose());
+        gl.uniform_matrix4fv_with_f32_array(Some(&self.color.mvp), false, &mvp.to_cols_array());
+        gl.uniform_matrix4fv_with_f32_array(Some(&self.color.model), false, &model.to_cols_array());
+        gl.uniform_matrix3fv_with_f32_array(
+            Some(&self.color.normal_mat),
+            false,
+            &normal.to_cols_array(),
+        );
+        gl.uniform1f(Some(&self.color.mode), mode);
+        gl.bind_vertex_array(Some(&mesh.vao));
+        gl.draw_elements_with_i32(Gl::TRIANGLES, mesh.index_count, Gl::UNSIGNED_INT, 0);
+    }
+}
+
+fn link(gl: &Gl, vertex: &str, fragment: &str) -> Result<WebGlProgram, wasm_bindgen::JsValue> {
+    let program = gl
+        .create_program()
+        .ok_or_else(|| wasm_bindgen::JsValue::from_str("could not create program"))?;
+    let vs = compile(gl, Gl::VERTEX_SHADER, vertex)?;
+    let fs = compile(gl, Gl::FRAGMENT_SHADER, fragment)?;
+    gl.attach_shader(&program, &vs);
+    gl.attach_shader(&program, &fs);
+    gl.link_program(&program);
+    let ok = gl
+        .get_program_parameter(&program, Gl::LINK_STATUS)
+        .as_bool()
+        .unwrap_or(false);
+    if !ok {
+        let log = gl.get_program_info_log(&program).unwrap_or_default();
+        return Err(wasm_bindgen::JsValue::from_str(&format!(
+            "link error: {log}"
+        )));
+    }
+    gl.delete_shader(Some(&vs));
+    gl.delete_shader(Some(&fs));
+    Ok(program)
+}
+
+fn compile(gl: &Gl, kind: u32, source: &str) -> Result<WebGlShader, wasm_bindgen::JsValue> {
+    let shader = gl
+        .create_shader(kind)
+        .ok_or_else(|| wasm_bindgen::JsValue::from_str("could not create shader"))?;
+    gl.shader_source(&shader, source);
+    gl.compile_shader(&shader);
+    let ok = gl
+        .get_shader_parameter(&shader, Gl::COMPILE_STATUS)
+        .as_bool()
+        .unwrap_or(false);
+    if !ok {
+        let log = gl.get_shader_info_log(&shader).unwrap_or_default();
+        return Err(wasm_bindgen::JsValue::from_str(&format!("{log}\n{source}")));
+    }
+    Ok(shader)
+}
+
+fn loc(
+    gl: &Gl,
+    program: &WebGlProgram,
+    name: &str,
+) -> Result<WebGlUniformLocation, wasm_bindgen::JsValue> {
+    gl.get_uniform_location(program, name)
+        .ok_or_else(|| wasm_bindgen::JsValue::from_str(&format!("missing uniform {name}")))
+}
