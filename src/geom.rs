@@ -135,6 +135,7 @@ impl MeshBuilder {
         }
     }
 
+    #[allow(dead_code)]
     pub fn add_cone(&mut self, base: Vec3, apex: Vec3, radius: f32, sides: u32, color: [f32; 3]) {
         let axis = apex - base;
         let len = axis.length();
@@ -213,6 +214,123 @@ impl MeshBuilder {
 
     pub fn add_sphere(&mut self, center: Vec3, radius: f32, color: [f32; 3]) {
         self.add_ellipsoid(center, Vec3::splat(radius), color);
+    }
+
+    /// Round ellipsoid with shared vertices. Normals are the ellipsoid
+    /// gradient, so the rasterizer can interpolate them across each face.
+    pub fn add_smooth_ellipsoid(&mut self, center: Vec3, radii: Vec3, color: [f32; 3]) {
+        let stacks = 10u32;
+        let slices = 16u32;
+        let north = self.push(center + Vec3::Y * radii.y, Vec3::Y, color);
+        let south = self.push(center - Vec3::Y * radii.y, -Vec3::Y, color);
+        let mut rings: Vec<Vec<u32>> = Vec::with_capacity(stacks as usize - 1);
+        for i in 1..stacks {
+            let phi = i as f32 / stacks as f32 * std::f32::consts::PI;
+            let mut ring = Vec::with_capacity(slices as usize);
+            for j in 0..slices {
+                let theta = j as f32 / slices as f32 * std::f32::consts::TAU;
+                let dir = Vec3::new(phi.sin() * theta.cos(), phi.cos(), phi.sin() * theta.sin());
+                let position =
+                    center + Vec3::new(dir.x * radii.x, dir.y * radii.y, dir.z * radii.z);
+                let normal =
+                    Vec3::new(dir.x / radii.x, dir.y / radii.y, dir.z / radii.z).normalize();
+                ring.push(self.push(position, normal, color));
+            }
+            rings.push(ring);
+        }
+
+        let n = slices as usize;
+        for j in 0..n {
+            let j1 = (j + 1) % n;
+            // Pole fans. Winding is checked so the geometric normal points outward.
+            self.add_indexed_tri(north, rings[0][j1], rings[0][j], center);
+            self.add_indexed_tri(
+                south,
+                rings[rings.len() - 1][j],
+                rings[rings.len() - 1][j1],
+                center,
+            );
+        }
+        for band in 0..rings.len() - 1 {
+            for j in 0..n {
+                let j1 = (j + 1) % n;
+                let a = rings[band][j];
+                let b = rings[band][j1];
+                let c = rings[band + 1][j];
+                let d = rings[band + 1][j1];
+                self.add_indexed_tri(a, b, d, center);
+                self.add_indexed_tri(a, d, c, center);
+            }
+        }
+    }
+
+    /// Cone whose side normals are shared around the circumference, so the
+    /// shading turns smoothly instead of showing a flat facet per side.
+    pub fn add_smooth_cone(
+        &mut self,
+        base: Vec3,
+        apex: Vec3,
+        radius: f32,
+        sides: u32,
+        color: [f32; 3],
+    ) {
+        let axis = apex - base;
+        let height = axis.length();
+        if height < 1e-5 || radius <= 0.0 {
+            return;
+        }
+        let dir = axis / height;
+        let helper = if dir.y.abs() > 0.85 { Vec3::X } else { Vec3::Y };
+        let tangent = dir.cross(helper).normalize();
+        let bitangent = dir.cross(tangent).normalize();
+        let sides = sides.max(3);
+        let mut ring = Vec::with_capacity(sides as usize);
+        for i in 0..sides {
+            let theta = i as f32 / sides as f32 * std::f32::consts::TAU;
+            let radial = tangent * theta.cos() + bitangent * theta.sin();
+            let position = base + radial * radius;
+            // Slant normal: outward from the axis, tilted down the slope.
+            let normal = (radial * height - dir * radius).normalize();
+            ring.push(self.push(position, normal, color));
+        }
+        let interior = base + dir * (height * 0.3);
+        for i in 0..sides as usize {
+            let j = (i + 1) % sides as usize;
+            // A fresh apex vertex per sector carries that sector's slant
+            // normal. Ring vertices stay shared, so shading turns smoothly
+            // around the cone.
+            let slant = self.normal_of(ring[i]) + self.normal_of(ring[j]);
+            let apex_index = self.push(apex, slant.normalize(), color);
+            self.add_indexed_tri(ring[i], ring[j], apex_index, interior);
+        }
+    }
+
+    fn normal_of(&self, index: u32) -> Vec3 {
+        let o = index as usize * 9;
+        Vec3::new(
+            self.vertices[o + 3],
+            self.vertices[o + 4],
+            self.vertices[o + 5],
+        )
+    }
+
+    fn add_indexed_tri(&mut self, a: u32, mut b: u32, mut c: u32, interior: Vec3) {
+        let pa = self.position(a);
+        let pb = self.position(b);
+        let pc = self.position(c);
+        let normal = (pb - pa).cross(pc - pa);
+        if normal.length() < 1e-7 {
+            return;
+        }
+        if normal.dot(pa - interior) < 0.0 {
+            std::mem::swap(&mut b, &mut c);
+        }
+        self.indices.extend_from_slice(&[a, b, c]);
+    }
+
+    fn position(&self, index: u32) -> Vec3 {
+        let o = index as usize * 9;
+        Vec3::new(self.vertices[o], self.vertices[o + 1], self.vertices[o + 2])
     }
 }
 
@@ -355,5 +473,56 @@ mod tests {
         for (stored, geometric) in face_normals(&mesh) {
             assert!(stored.dot(geometric) > 0.0);
         }
+    }
+
+    #[test]
+    fn smooth_foliage_shares_vertices_and_varies_normals() {
+        let mut mesh = MeshBuilder::new();
+        let center = Vec3::new(2.0, 3.0, -1.0);
+        mesh.add_smooth_ellipsoid(center, Vec3::new(1.2, 0.8, 1.0), [0.2, 0.6, 0.3]);
+        mesh.add_smooth_cone(
+            Vec3::new(-2.0, 0.0, 0.0),
+            Vec3::new(-2.0, 2.2, 0.0),
+            1.0,
+            12,
+            [0.2, 0.5, 0.25],
+        );
+        let mesh = mesh.finish();
+        let vertex_count = mesh.vertices.len() / 9;
+        assert!(
+            vertex_count < mesh.indices.len(),
+            "smooth meshes should share vertices across faces"
+        );
+        // A face normal and the stored vertex normals agree in hemisphere,
+        // but a smooth crown does not repeat one normal on every corner.
+        let mut varied = false;
+        for tri in mesh.indices.chunks(3) {
+            let mut normals = [Vec3::ZERO; 3];
+            let mut positions = [Vec3::ZERO; 3];
+            for (k, index) in tri.iter().enumerate() {
+                let o = *index as usize * 9;
+                positions[k] =
+                    Vec3::new(mesh.vertices[o], mesh.vertices[o + 1], mesh.vertices[o + 2]);
+                normals[k] = Vec3::new(
+                    mesh.vertices[o + 3],
+                    mesh.vertices[o + 4],
+                    mesh.vertices[o + 5],
+                );
+            }
+            let geometric = (positions[1] - positions[0]).cross(positions[2] - positions[0]);
+            if geometric.length() < 1e-6 {
+                continue;
+            }
+            for normal in normals {
+                assert!(
+                    normal.dot(geometric) > 0.0,
+                    "smooth normal points against the face"
+                );
+            }
+            if normals[0].dot(normals[1]) < 0.999 || normals[1].dot(normals[2]) < 0.999 {
+                varied = true;
+            }
+        }
+        assert!(varied, "foliage normals should change across a face");
     }
 }

@@ -35,6 +35,9 @@ struct Input {
     distance: f32,
     auto_yaw: f32,
     reduced_motion: bool,
+    /// Look-at point. The default frames the halt; a query string can aim
+    /// the camera at one tree for a close look.
+    target: Vec3,
 }
 
 struct Train {
@@ -104,7 +107,7 @@ fn boot() -> Result<(), JsValue> {
         upload_train(&renderer, &world.trains[1], TRACK_Z[1], -1.0, 11.0)?,
     ];
 
-    let (start_time, freeze) = page_query();
+    let query = page_query();
     let reduced_motion = window
         .match_media("(prefers-reduced-motion: reduce)")
         .ok()
@@ -115,15 +118,16 @@ fn boot() -> Result<(), JsValue> {
         dragging: false,
         last_x: 0.0,
         last_y: 0.0,
-        yaw: 0.48,
-        pitch: 0.20,
-        distance: 42.0,
+        yaw: query.yaw.unwrap_or(0.48),
+        pitch: query.pitch.unwrap_or(0.20),
+        distance: query.distance.unwrap_or(42.0),
         auto_yaw: if reduced_motion {
             0.0
         } else {
-            start_time * 0.045
+            query.time * 0.045
         },
         reduced_motion,
+        target: query.target.unwrap_or(Vec3::new(0.2, 1.5, 0.4)),
     }));
     bind_pointer(&canvas, &input)?;
     let html: &HtmlElement = canvas.unchecked_ref();
@@ -140,8 +144,8 @@ fn boot() -> Result<(), JsValue> {
         puff,
         trains,
         input,
-        elapsed: start_time,
-        freeze,
+        elapsed: query.time,
+        freeze: query.freeze,
         light_dir: Vec3::new(-0.48, 0.74, 0.42).normalize(),
         ready: false,
     };
@@ -212,6 +216,7 @@ impl App {
                 input.yaw + input.auto_yaw,
                 input.pitch,
                 input.distance,
+                input.target,
                 width,
                 height,
             )
@@ -300,8 +305,14 @@ impl App {
     }
 }
 
-fn camera(yaw: f32, pitch: f32, distance: f32, width: i32, height: i32) -> (Vec3, Mat4) {
-    let target = Vec3::new(0.2, 1.5, 0.4);
+fn camera(
+    yaw: f32,
+    pitch: f32,
+    distance: f32,
+    target: Vec3,
+    width: i32,
+    height: i32,
+) -> (Vec3, Mat4) {
     let horizontal = distance * pitch.cos();
     let eye = Vec3::new(
         target.x + horizontal * yaw.sin(),
@@ -450,22 +461,55 @@ fn bind_pointer(canvas: &HtmlCanvasElement, input: &Rc<RefCell<Input>>) -> Resul
     Ok(())
 }
 
-fn page_query() -> (f32, bool) {
+struct PageQuery {
+    time: f32,
+    freeze: bool,
+    target: Option<Vec3>,
+    yaw: Option<f32>,
+    pitch: Option<f32>,
+    distance: Option<f32>,
+}
+
+fn page_query() -> PageQuery {
     let search = web_sys::window()
         .and_then(|window| window.location().search().ok())
         .unwrap_or_default();
-    let mut time = 0.0;
-    let mut freeze = false;
+    let mut query = PageQuery {
+        time: 0.0,
+        freeze: false,
+        target: None,
+        yaw: None,
+        pitch: None,
+        distance: None,
+    };
+    let mut tx = None;
+    let mut ty = None;
+    let mut tz = None;
     for pair in search.trim_start_matches('?').split('&') {
         if let Some(value) = pair.strip_prefix("t=") {
             if let Ok(parsed) = value.parse::<f32>() {
-                time = parsed.max(0.0);
+                query.time = parsed.max(0.0);
             }
         } else if pair == "freeze" || pair == "freeze=1" {
-            freeze = true;
+            query.freeze = true;
+        } else if let Some(value) = pair.strip_prefix("yaw=") {
+            query.yaw = value.parse().ok();
+        } else if let Some(value) = pair.strip_prefix("pitch=") {
+            query.pitch = value.parse::<f32>().ok().map(|p| p.clamp(0.05, 1.2));
+        } else if let Some(value) = pair.strip_prefix("dist=") {
+            query.distance = value.parse::<f32>().ok().map(|d| d.clamp(2.5, 80.0));
+        } else if let Some(value) = pair.strip_prefix("tx=") {
+            tx = value.parse().ok();
+        } else if let Some(value) = pair.strip_prefix("ty=") {
+            ty = value.parse().ok();
+        } else if let Some(value) = pair.strip_prefix("tz=") {
+            tz = value.parse().ok();
         }
     }
-    (time, freeze)
+    if let (Some(x), Some(y), Some(z)) = (tx, ty, tz) {
+        query.target = Some(Vec3::new(x, y, z));
+    }
+    query
 }
 
 fn report_error(err: &JsValue) {

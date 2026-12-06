@@ -271,11 +271,11 @@ fn add_tree(mesh: &mut MeshBuilder, rng: &mut Rng, x: f32, z: f32) {
         let mut rad = rng.range(1.05, 1.45);
         for layer in 0..3 {
             let color = scale_color(foliage, 1.0 - layer as f32 * 0.08);
-            mesh.add_cone(
+            mesh.add_smooth_cone(
                 Vec3::new(x, y, z),
                 Vec3::new(x, y + rad * 1.15, z),
                 rad,
-                7,
+                14,
                 color,
             );
             y += rad * 0.62;
@@ -284,7 +284,7 @@ fn add_tree(mesh: &mut MeshBuilder, rng: &mut Rng, x: f32, z: f32) {
     } else {
         let foliage = scale_color([0.36, 0.62, 0.28], rng.range(0.82, 1.12));
         let crown = ground + height + 0.15;
-        mesh.add_ellipsoid(
+        mesh.add_smooth_ellipsoid(
             Vec3::new(x, crown + 0.55, z),
             Vec3::new(
                 rng.range(0.75, 1.05),
@@ -293,12 +293,12 @@ fn add_tree(mesh: &mut MeshBuilder, rng: &mut Rng, x: f32, z: f32) {
             ),
             foliage,
         );
-        mesh.add_ellipsoid(
+        mesh.add_smooth_ellipsoid(
             Vec3::new(x + 0.45, crown + 0.2, z + 0.1),
             Vec3::new(0.55, 0.48, 0.5),
             scale_color(foliage, 0.86),
         );
-        mesh.add_ellipsoid(
+        mesh.add_smooth_ellipsoid(
             Vec3::new(x - 0.35, crown + 0.28, z - 0.2),
             Vec3::new(0.48, 0.42, 0.46),
             scale_color(foliage, 1.08),
@@ -309,7 +309,7 @@ fn add_tree(mesh: &mut MeshBuilder, rng: &mut Rng, x: f32, z: f32) {
 fn add_bush(mesh: &mut MeshBuilder, rng: &mut Rng, x: f32, z: f32) {
     let y = terrain_height(x, z);
     let color = scale_color([0.34, 0.55, 0.26], rng.range(0.85, 1.1));
-    mesh.add_ellipsoid(
+    mesh.add_smooth_ellipsoid(
         Vec3::new(x, y + 0.28, z),
         Vec3::new(rng.range(0.28, 0.48), 0.26, rng.range(0.26, 0.42)),
         color,
@@ -335,68 +335,429 @@ fn add_flower(mesh: &mut MeshBuilder, rng: &mut Rng, x: f32, z: f32) {
     );
 }
 
+/// Along-track extent of the main platform, on the far side of the railway.
+const STATION_X0: f32 = -8.0;
+const STATION_X1: f32 = 8.0;
+
+struct SignalPlace {
+    x: f32,
+    z: f32,
+    /// +1 or -1: the way the lamp faces, toward approaching trains.
+    face_x: f32,
+    track_z: f32,
+}
+
+/// One signal per road, on the outer side of its own track, upstream of the
+/// station in the direction trains approach.
+fn signal_places() -> [SignalPlace; 2] {
+    let beside = 1.9;
+    [
+        // This road runs toward +X, so trains approach from the -X end.
+        SignalPlace {
+            x: STATION_X0 - 4.5,
+            z: TRACK_Z[0] + beside,
+            face_x: -1.0,
+            track_z: TRACK_Z[0],
+        },
+        // The other road runs toward -X, so trains approach from the +X end.
+        SignalPlace {
+            x: STATION_X1 + 6.5,
+            z: TRACK_Z[1] - beside,
+            face_x: 1.0,
+            track_z: TRACK_Z[1],
+        },
+    ]
+}
+
 fn add_station(mesh: &mut MeshBuilder) {
-    let deck = [0.78, 0.76, 0.70];
-    let wood = [0.55, 0.38, 0.24];
-    let roof = [0.62, 0.28, 0.24];
-    let post = [0.86, 0.84, 0.78];
-    let z = TRACK_Z[0] + 2.55;
-    mesh.add_box(Vec3::new(0.4, 0.16, z), Vec3::new(8.4, 0.28, 2.05), deck);
-    // Bench.
+    let brick = [0.62, 0.30, 0.22];
+    let brick_dark = [0.48, 0.22, 0.18];
+    let yellow = [0.78, 0.64, 0.38];
+    let slate = [0.30, 0.34, 0.40];
+    let stone = [0.74, 0.71, 0.66];
+    let coping = [0.91, 0.89, 0.83];
+    let iron = [0.16, 0.17, 0.19];
+    let wood = [0.46, 0.30, 0.18];
+    let window = [0.62, 0.78, 0.84];
+    let door = [0.32, 0.18, 0.12];
+    let board = [0.93, 0.90, 0.80];
+
+    // Main platform on the outer side of the far road (the side opposite the
+    // old halt, which sat outside the near road).
+    let track = TRACK_Z[1];
+    let platform_z = track - 2.45;
+    let platform_top = 0.58;
     mesh.add_box(
-        Vec3::new(-1.5, 0.52, z + 0.15),
-        Vec3::new(1.5, 0.08, 0.42),
-        wood,
+        Vec3::new(0.0, platform_top * 0.5, platform_z),
+        Vec3::new(STATION_X1 - STATION_X0, platform_top, 2.5),
+        stone,
+    );
+    // Pale platform edge, on the side facing the rails.
+    mesh.add_box(
+        Vec3::new(0.0, platform_top + 0.04, platform_z + 1.18),
+        Vec3::new(STATION_X1 - STATION_X0 + 0.06, 0.1, 0.18),
+        coping,
+    );
+
+    // Two-storey brick building, set back on the platform.
+    let bx = -1.4;
+    let bz = platform_z - 0.35;
+    let bw = 6.6;
+    let bd = 1.85;
+    let bh = 3.15;
+    let by = platform_top + bh * 0.5;
+    mesh.add_box(Vec3::new(bx, by, bz), Vec3::new(bw, bh, bd), brick);
+    // Yellow brick string courses and corner quoins.
+    mesh.add_box(
+        Vec3::new(bx, platform_top + 1.15, bz),
+        Vec3::new(bw + 0.08, 0.28, bd + 0.08),
+        yellow,
     );
     mesh.add_box(
-        Vec3::new(-2.15, 0.42, z + 0.15),
-        Vec3::new(0.08, 0.28, 0.42),
-        wood,
+        Vec3::new(bx, platform_top + 2.45, bz),
+        Vec3::new(bw + 0.08, 0.22, bd + 0.08),
+        yellow,
     );
-    mesh.add_box(
-        Vec3::new(-0.85, 0.42, z + 0.15),
-        Vec3::new(0.08, 0.28, 0.42),
-        wood,
-    );
-    // Shelter.
-    for sx in [-1.3_f32, 1.7] {
-        for sz in [-0.55_f32, 0.55] {
-            mesh.add_cylinder(
-                Vec3::new(sx, 0.28, z + sz),
-                Vec3::new(sx, 2.15, z + sz),
-                0.06,
-                6,
-                post,
+    for sx in [-1.0_f32, 1.0] {
+        for sz in [-1.0_f32, 1.0] {
+            mesh.add_box(
+                Vec3::new(bx + sx * (bw * 0.5), by, bz + sz * (bd * 0.5)),
+                Vec3::new(0.28, bh + 0.04, 0.28),
+                yellow,
             );
         }
     }
-    mesh.add_box(Vec3::new(0.2, 2.28, z), Vec3::new(3.7, 0.12, 1.7), roof);
+    // Windows and a door on the rail side of the building (+Z).
+    let face_z = bz + bd * 0.5 + 0.04;
+    for (wx, wy) in [
+        (-2.1, 2.35),
+        (-0.5, 2.35),
+        (1.2, 2.35),
+        (-2.1, 1.15),
+        (1.2, 1.15),
+    ] {
+        mesh.add_box(
+            Vec3::new(bx + wx, platform_top + wy, face_z),
+            Vec3::new(0.7, 0.85, 0.08),
+            brick_dark,
+        );
+        mesh.add_box(
+            Vec3::new(bx + wx, platform_top + wy, face_z + 0.04),
+            Vec3::new(0.48, 0.62, 0.06),
+            window,
+        );
+    }
     mesh.add_box(
-        Vec3::new(0.2, 2.38, z - 0.78),
-        Vec3::new(3.7, 0.08, 0.16),
-        scale_color(roof, 0.8),
+        Vec3::new(bx + 0.2, platform_top + 0.85, face_z),
+        Vec3::new(0.85, 1.6, 0.08),
+        door,
+    );
+
+    // Pitched slate roof with a ridge along the platform.
+    let y_eave = platform_top + bh - 0.05;
+    let y_ridge = y_eave + 1.25;
+    add_gable_roof(
+        mesh,
+        bx - bw * 0.5 - 0.25,
+        bx + bw * 0.5 + 0.25,
+        bz - bd * 0.5 - 0.28,
+        bz + bd * 0.5 + 0.22,
+        y_eave,
+        y_ridge,
+        slate,
+    );
+    // Chimney stacks and pots.
+    for cx in [bx - 2.2, bx + 2.0] {
+        mesh.add_box(
+            Vec3::new(cx, y_ridge + 0.45, bz),
+            Vec3::new(0.42, 1.15, 0.42),
+            brick,
+        );
+        mesh.add_box(
+            Vec3::new(cx, y_ridge + 1.05, bz),
+            Vec3::new(0.5, 0.12, 0.5),
+            brick_dark,
+        );
+        mesh.add_cylinder(
+            Vec3::new(cx, y_ridge + 1.05, bz),
+            Vec3::new(cx, y_ridge + 1.4, bz),
+            0.1,
+            6,
+            [0.4, 0.2, 0.16],
+        );
+    }
+
+    // Canopy on cast-iron columns, over the platform edge.
+    let canopy_y = platform_top + 2.45;
+    let canopy_z = platform_z + 0.72;
+    mesh.add_box(
+        Vec3::new(0.2, canopy_y, canopy_z),
+        Vec3::new(13.6, 0.1, 1.55),
+        slate,
+    );
+    for col_x in [-6.0_f32, -3.2, -0.4, 2.4, 5.2] {
+        mesh.add_cylinder(
+            Vec3::new(col_x, platform_top, canopy_z + 0.45),
+            Vec3::new(col_x, canopy_y - 0.05, canopy_z + 0.45),
+            0.055,
+            6,
+            iron,
+        );
+        // A small capital where the column meets the canopy.
+        mesh.add_box(
+            Vec3::new(col_x, canopy_y - 0.08, canopy_z + 0.45),
+            Vec3::new(0.16, 0.08, 0.16),
+            iron,
+        );
+    }
+    add_sawtooth_valance(
+        mesh,
+        -6.5,
+        6.9,
+        canopy_y - 0.05,
+        canopy_z + 0.78,
+        0.42,
+        0.28,
+        iron,
+    );
+
+    // Lamp, bench, and a name board on the open part of the platform,
+    // in front of the building and back from the coping.
+    let lamp_x = -2.55;
+    let lamp_z = platform_z + 0.82;
+    mesh.add_cylinder(
+        Vec3::new(lamp_x, platform_top, lamp_z),
+        Vec3::new(lamp_x, platform_top + 2.15, lamp_z),
+        0.045,
+        6,
+        iron,
+    );
+    mesh.add_box(
+        Vec3::new(lamp_x, platform_top + 2.28, lamp_z),
+        Vec3::new(0.28, 0.22, 0.28),
+        [0.95, 0.84, 0.45],
+    );
+    mesh.add_box(
+        Vec3::new(lamp_x, platform_top + 2.42, lamp_z),
+        Vec3::new(0.36, 0.06, 0.36),
+        iron,
+    );
+    add_bench(
+        mesh,
+        Vec3::new(-4.3, platform_top, platform_z + 0.72),
+        wood,
+        iron,
+    );
+    // Name board, facing the rails.
+    let board_z = platform_z + 0.95;
+    mesh.add_cylinder(
+        Vec3::new(1.15, platform_top, board_z),
+        Vec3::new(1.15, platform_top + 1.35, board_z),
+        0.04,
+        5,
+        iron,
+    );
+    mesh.add_cylinder(
+        Vec3::new(2.7, platform_top, board_z),
+        Vec3::new(2.7, platform_top + 1.35, board_z),
+        0.04,
+        5,
+        iron,
+    );
+    mesh.add_box(
+        Vec3::new(1.92, platform_top + 1.45, board_z),
+        Vec3::new(1.95, 0.72, 0.08),
+        brick_dark,
+    );
+    mesh.add_box(
+        Vec3::new(1.92, platform_top + 1.45, board_z + 0.05),
+        Vec3::new(1.68, 0.5, 0.05),
+        board,
+    );
+
+    add_footbridge(mesh, iron, stone, coping, slate);
+}
+
+fn add_gable_roof(
+    mesh: &mut MeshBuilder,
+    x0: f32,
+    x1: f32,
+    z0: f32,
+    z1: f32,
+    y_eave: f32,
+    y_ridge: f32,
+    color: [f32; 3],
+) {
+    let z_ridge = (z0 + z1) * 0.5;
+    let a0 = Vec3::new(x0, y_eave, z0);
+    let a1 = Vec3::new(x1, y_eave, z0);
+    let b0 = Vec3::new(x0, y_eave, z1);
+    let b1 = Vec3::new(x1, y_eave, z1);
+    let r0 = Vec3::new(x0, y_ridge, z_ridge);
+    let r1 = Vec3::new(x1, y_ridge, z_ridge);
+    // Interior sits under the roof so the slopes face the sky and the gables
+    // face out along the platform.
+    let interior = Vec3::new((x0 + x1) * 0.5, y_eave - 0.6, z_ridge);
+    mesh.add_tri(a0, a1, r1, color, interior);
+    mesh.add_tri(a0, r1, r0, color, interior);
+    mesh.add_tri(b1, b0, r0, color, interior);
+    mesh.add_tri(b1, r0, r1, color, interior);
+    mesh.add_tri(a0, r0, b0, color, interior);
+    mesh.add_tri(b1, r1, a1, color, interior);
+}
+
+fn add_sawtooth_valance(
+    mesh: &mut MeshBuilder,
+    x0: f32,
+    x1: f32,
+    y: f32,
+    z: f32,
+    pitch: f32,
+    drop: f32,
+    color: [f32; 3],
+) {
+    let mut x = x0;
+    while x + pitch <= x1 + 0.001 {
+        let a = Vec3::new(x, y, z);
+        let b = Vec3::new(x + pitch, y, z);
+        let c = Vec3::new(x + pitch * 0.5, y - drop, z);
+        // Both sides, so the fretwork reads from the platform and the train.
+        mesh.add_tri(a, b, c, color, c + Vec3::Z);
+        mesh.add_tri(a, c, b, color, c - Vec3::Z);
+        x += pitch;
+    }
+}
+
+fn add_bench(mesh: &mut MeshBuilder, origin: Vec3, wood: [f32; 3], iron: [f32; 3]) {
+    mesh.add_box(
+        origin + Vec3::new(0.0, 0.42, 0.0),
+        Vec3::new(1.35, 0.08, 0.42),
+        wood,
+    );
+    mesh.add_box(
+        origin + Vec3::new(0.0, 0.68, -0.16),
+        Vec3::new(1.35, 0.42, 0.06),
+        wood,
+    );
+    for sx in [-0.55_f32, 0.55] {
+        mesh.add_box(
+            origin + Vec3::new(sx, 0.22, 0.0),
+            Vec3::new(0.06, 0.4, 0.36),
+            iron,
+        );
+    }
+}
+
+fn add_footbridge(
+    mesh: &mut MeshBuilder,
+    iron: [f32; 3],
+    stone: [f32; 3],
+    coping: [f32; 3],
+    slate: [f32; 3],
+) {
+    // Span above both roads. Stairs climb along each platform to the deck.
+    let deck_y = 4.25;
+    let span_x = 6.6;
+    let far_z = TRACK_Z[1] - 2.15;
+    let near_z = TRACK_Z[0] + 2.35;
+    mesh.add_box(
+        Vec3::new(span_x, deck_y, (far_z + near_z) * 0.5),
+        Vec3::new(1.55, 0.12, near_z - far_z + 1.4),
+        slate,
+    );
+    for side in [-0.7_f32, 0.7] {
+        mesh.add_box(
+            Vec3::new(span_x + side, deck_y + 0.42, (far_z + near_z) * 0.5),
+            Vec3::new(0.06, 0.65, near_z - far_z + 1.1),
+            iron,
+        );
+    }
+    add_stairs(
+        mesh,
+        Vec3::new(3.36, 0.58, far_z),
+        Vec3::X,
+        10,
+        0.41,
+        0.36,
+        1.2,
+        [0.62, 0.58, 0.52],
+    );
+    // Short platform on the outer side of the near road, under the far end.
+    mesh.add_box(
+        Vec3::new(span_x + 1.6, 0.28, near_z),
+        Vec3::new(5.0, 0.56, 2.15),
+        stone,
+    );
+    mesh.add_box(
+        Vec3::new(span_x + 1.6, 0.6, near_z - 1.0),
+        Vec3::new(5.06, 0.1, 0.16),
+        coping,
+    );
+    add_stairs(
+        mesh,
+        Vec3::new(span_x + 9.0 * 0.36, 0.56, near_z),
+        -Vec3::X,
+        10,
+        0.41,
+        0.36,
+        1.2,
+        [0.62, 0.58, 0.52],
     );
 }
 
+fn add_stairs(
+    mesh: &mut MeshBuilder,
+    start: Vec3,
+    direction: Vec3,
+    steps: i32,
+    rise: f32,
+    run: f32,
+    width: f32,
+    color: [f32; 3],
+) {
+    let dir = direction.normalize();
+    for step in 0..steps {
+        let along = dir * (step as f32 * run);
+        let top = start.y + step as f32 * rise;
+        let center = Vec3::new(start.x, 0.0, start.z) + along + Vec3::Y * (top - rise * 0.5);
+        // The stairs used here run along X or along Z, never diagonally.
+        let size = if dir.x.abs() > 0.5 {
+            Vec3::new(run, rise, width)
+        } else {
+            Vec3::new(width, rise, run)
+        };
+        mesh.add_box(center, size, color);
+    }
+}
+
 fn add_signals(mesh: &mut MeshBuilder) {
-    let positions = [(-18.0, TRACK_Z[0] - 1.7), (16.0, TRACK_Z[1] + 1.7)];
-    for (x, z) in positions {
+    let post = [0.2, 0.21, 0.24];
+    let head = [0.1, 0.11, 0.13];
+    let lamp = [0.72, 0.14, 0.12];
+    for signal in signal_places() {
+        debug_assert!((signal.z - signal.track_z).abs() > 1.4);
         mesh.add_cylinder(
-            Vec3::new(x, 0.0, z),
-            Vec3::new(x, 2.15, z),
+            Vec3::new(signal.x, 0.0, signal.z),
+            Vec3::new(signal.x, 2.45, signal.z),
             0.055,
             6,
-            [0.25, 0.27, 0.30],
+            post,
         );
         mesh.add_box(
-            Vec3::new(x, 2.25, z),
-            Vec3::new(0.28, 0.62, 0.22),
-            [0.16, 0.17, 0.20],
+            Vec3::new(signal.x, 2.4, signal.z),
+            Vec3::new(0.2, 0.62, 0.34),
+            head,
+        );
+        // Lamp and hood on the face the driver sees.
+        mesh.add_box(
+            Vec3::new(signal.x + signal.face_x * 0.14, 2.48, signal.z),
+            Vec3::new(0.08, 0.16, 0.16),
+            lamp,
         );
         mesh.add_box(
-            Vec3::new(x, 2.40, z + 0.12),
-            Vec3::new(0.12, 0.12, 0.05),
-            [0.45, 0.75, 0.38],
+            Vec3::new(signal.x + signal.face_x * 0.18, 2.64, signal.z),
+            Vec3::new(0.18, 0.05, 0.24),
+            head,
         );
     }
 }
@@ -656,6 +1017,28 @@ mod tests {
             assert!(train.mesh.indices.len() > 100);
             assert!(train.wheels.len() >= 12);
             assert!(train.chimney.y > 1.0);
+        }
+    }
+
+    #[test]
+    fn signals_stand_beside_their_own_road_on_the_approach() {
+        for signal in signal_places() {
+            let across = signal.z - signal.track_z;
+            assert!(
+                across.abs() > 1.5 && across.abs() < 2.6,
+                "signal should stand beside its track, not on it"
+            );
+            assert!(
+                across.signum() == signal.track_z.signum(),
+                "signal should be on the outer side, not between the roads"
+            );
+            if signal.track_z > 0.0 {
+                assert!(signal.x < STATION_X0, "approach is before the station");
+                assert!(signal.face_x < 0.0, "lamp faces trains coming from -X");
+            } else {
+                assert!(signal.x > STATION_X1);
+                assert!(signal.face_x > 0.0, "lamp faces trains coming from +X");
+            }
         }
     }
 }
