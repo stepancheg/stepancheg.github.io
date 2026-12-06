@@ -53,6 +53,8 @@ uniform vec3 u_camera;
 uniform vec3 u_fog_color;
 uniform vec2 u_shadow_texel;
 uniform float u_mode;
+uniform vec3 u_tint;
+uniform float u_alpha;
 
 out vec4 frag_color;
 
@@ -75,6 +77,10 @@ float shadow_visibility(vec4 clip) {
 }
 
 void main() {
+    if (u_mode > 2.5) {
+        frag_color = vec4(u_tint * u_alpha, u_alpha);
+        return;
+    }
     vec3 albedo = pow(clamp(v_color, 0.0, 1.0), vec3(2.2));
     vec3 color;
     if (u_mode > 1.5) {
@@ -140,6 +146,8 @@ struct ColorProgram {
     mode: WebGlUniformLocation,
     shadow: WebGlUniformLocation,
     shadow_texel: WebGlUniformLocation,
+    tint: WebGlUniformLocation,
+    alpha: WebGlUniformLocation,
 }
 
 pub struct Renderer {
@@ -175,6 +183,8 @@ impl Renderer {
             mode: loc(&gl, &color_program, "u_mode")?,
             shadow: loc(&gl, &color_program, "u_shadow")?,
             shadow_texel: loc(&gl, &color_program, "u_shadow_texel")?,
+            tint: loc(&gl, &color_program, "u_tint")?,
+            alpha: loc(&gl, &color_program, "u_alpha")?,
             program: color_program,
         };
         gl.use_program(Some(&depth_program));
@@ -343,8 +353,50 @@ impl Renderer {
         let texel = 1.0 / SHADOW_SIZE as f32;
         gl.uniform2f(Some(&self.color.shadow_texel), texel, texel);
         gl.uniform1i(Some(&self.color.shadow), 0);
+        gl.uniform3f(Some(&self.color.tint), 1.0, 1.0, 1.0);
+        gl.uniform1f(Some(&self.color.alpha), 1.0);
         gl.active_texture(Gl::TEXTURE0);
         gl.bind_texture(Gl::TEXTURE_2D, Some(&self.shadow_tex));
+    }
+
+    /// A lamp that ignores lighting. `alpha` below 1 is drawn additively as a glow.
+    pub fn draw_emissive(
+        &self,
+        mesh: &GpuMesh,
+        model: &Mat4,
+        view_proj: &Mat4,
+        color: [f32; 3],
+        alpha: f32,
+    ) {
+        let gl = &self.gl;
+        let glow = alpha < 0.99;
+        if glow {
+            gl.enable(Gl::BLEND);
+            gl.blend_func(Gl::ONE, Gl::ONE);
+            gl.depth_mask(false);
+        }
+        gl.cull_face(Gl::BACK);
+        let mvp = *view_proj * *model;
+        let normal = Mat3::from_mat4(model.inverse().transpose());
+        gl.uniform_matrix4fv_with_f32_array(Some(&self.color.mvp), false, &mvp.to_cols_array());
+        gl.uniform_matrix4fv_with_f32_array(Some(&self.color.model), false, &model.to_cols_array());
+        gl.uniform_matrix3fv_with_f32_array(
+            Some(&self.color.normal_mat),
+            false,
+            &normal.to_cols_array(),
+        );
+        gl.uniform1f(Some(&self.color.mode), 3.0);
+        gl.uniform3f(Some(&self.color.tint), color[0], color[1], color[2]);
+        gl.uniform1f(Some(&self.color.alpha), alpha);
+        gl.bind_vertex_array(Some(&mesh.vao));
+        gl.draw_elements_with_i32(Gl::TRIANGLES, mesh.index_count, Gl::UNSIGNED_INT, 0);
+        gl.uniform3f(Some(&self.color.tint), 1.0, 1.0, 1.0);
+        gl.uniform1f(Some(&self.color.alpha), 1.0);
+        gl.uniform1f(Some(&self.color.mode), 0.0);
+        if glow {
+            gl.depth_mask(true);
+            gl.disable(Gl::BLEND);
+        }
     }
 
     pub fn draw_color(&self, mesh: &GpuMesh, model: &Mat4, view_proj: &Mat4, mode: f32) {

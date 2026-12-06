@@ -335,9 +335,19 @@ fn add_flower(mesh: &mut MeshBuilder, rng: &mut Rng, x: f32, z: f32) {
     );
 }
 
-/// Along-track extent of the main platform, on the far side of the railway.
-const STATION_X0: f32 = -8.0;
+/// Along-track extent of the main platform, including the stair run at the
+/// end farthest from the usual camera.
+const STATION_X0: f32 = -15.2;
 const STATION_X1: f32 = 8.0;
+/// Canopy stops short of the footbridge so the stairs never enter the roof.
+const CANOPY_X0: f32 = -5.6;
+const CANOPY_X1: f32 = 6.4;
+const BRIDGE_X: f32 = -12.3;
+const LANDING_HALF_X: f32 = 1.15;
+const FLIGHT_STEPS: i32 = 9;
+const FLIGHT_RUN: f32 = 0.46;
+/// Rear of a train must pass this far beyond the station before the signal clears.
+const BLOCK_CLEAR: f32 = 68.0;
 
 struct SignalPlace {
     x: f32,
@@ -354,7 +364,7 @@ fn signal_places() -> [SignalPlace; 2] {
     [
         // This road runs toward +X, so trains approach from the -X end.
         SignalPlace {
-            x: STATION_X0 - 4.5,
+            x: STATION_X0 - 3.2,
             z: TRACK_Z[0] + beside,
             face_x: -1.0,
             track_z: TRACK_Z[0],
@@ -382,28 +392,30 @@ fn add_station(mesh: &mut MeshBuilder) {
     let door = [0.32, 0.18, 0.12];
     let board = [0.93, 0.90, 0.80];
 
-    // Main platform on the outer side of the far road (the side opposite the
-    // old halt, which sat outside the near road).
+    // Main platform on the outer side of the far road. Deep enough that the
+    // building sits back and the canopy covers a real apron in front of it.
     let track = TRACK_Z[1];
-    let platform_z = track - 2.45;
-    let platform_top = 0.58;
+    let platform_top = 0.62;
+    let inner_z = track - 1.45;
+    let depth = 5.1;
+    let platform_z = inner_z - depth * 0.5;
+    let platform_x = (STATION_X0 + STATION_X1) * 0.5;
     mesh.add_box(
-        Vec3::new(0.0, platform_top * 0.5, platform_z),
-        Vec3::new(STATION_X1 - STATION_X0, platform_top, 2.5),
+        Vec3::new(platform_x, platform_top * 0.5, platform_z),
+        Vec3::new(STATION_X1 - STATION_X0, platform_top, depth),
         stone,
     );
-    // Pale platform edge, on the side facing the rails.
     mesh.add_box(
-        Vec3::new(0.0, platform_top + 0.04, platform_z + 1.18),
-        Vec3::new(STATION_X1 - STATION_X0 + 0.06, 0.1, 0.18),
+        Vec3::new(platform_x, platform_top + 0.045, inner_z - 0.08),
+        Vec3::new(STATION_X1 - STATION_X0 + 0.08, 0.1, 0.2),
         coping,
     );
 
     // Two-storey brick building, set back on the platform.
-    let bx = -1.4;
-    let bz = platform_z - 0.35;
-    let bw = 6.6;
-    let bd = 1.85;
+    let bx = -0.6;
+    let bz = inner_z - 1.85 - 1.15;
+    let bw = 7.0;
+    let bd = 2.3;
     let bh = 3.15;
     let by = platform_top + bh * 0.5;
     mesh.add_box(Vec3::new(bx, by, bz), Vec3::new(bw, bh, bd), brick);
@@ -487,44 +499,46 @@ fn add_station(mesh: &mut MeshBuilder) {
         );
     }
 
-    // Canopy on cast-iron columns, over the platform edge.
-    let canopy_y = platform_top + 2.45;
-    let canopy_z = platform_z + 0.72;
+    // Canopy on cast-iron columns, over the open apron. It ends well before
+    // the footbridge stairs.
+    let canopy_y = platform_top + 2.55;
+    let canopy_z = (inner_z - 1.7 + inner_z + 0.05) * 0.5;
+    let canopy_depth = (inner_z + 0.05) - (inner_z - 1.75);
     mesh.add_box(
-        Vec3::new(0.2, canopy_y, canopy_z),
-        Vec3::new(13.6, 0.1, 1.55),
+        Vec3::new((CANOPY_X0 + CANOPY_X1) * 0.5, canopy_y, canopy_z),
+        Vec3::new(CANOPY_X1 - CANOPY_X0, 0.1, canopy_depth),
         slate,
     );
-    for col_x in [-6.0_f32, -3.2, -0.4, 2.4, 5.2] {
+    let col_z = inner_z - 0.55;
+    for col_x in [-4.4_f32, -1.8, 0.8, 3.4, 5.6] {
         mesh.add_cylinder(
-            Vec3::new(col_x, platform_top, canopy_z + 0.45),
-            Vec3::new(col_x, canopy_y - 0.05, canopy_z + 0.45),
+            Vec3::new(col_x, platform_top, col_z),
+            Vec3::new(col_x, canopy_y - 0.05, col_z),
             0.055,
             6,
             iron,
         );
-        // A small capital where the column meets the canopy.
         mesh.add_box(
-            Vec3::new(col_x, canopy_y - 0.08, canopy_z + 0.45),
+            Vec3::new(col_x, canopy_y - 0.08, col_z),
             Vec3::new(0.16, 0.08, 0.16),
             iron,
         );
     }
     add_sawtooth_valance(
         mesh,
-        -6.5,
-        6.9,
+        CANOPY_X0 + 0.15,
+        CANOPY_X1 - 0.15,
         canopy_y - 0.05,
-        canopy_z + 0.78,
-        0.42,
-        0.28,
+        inner_z + 0.02,
+        0.4,
+        0.26,
         iron,
     );
 
     // Lamp, bench, and a name board on the open part of the platform,
     // in front of the building and back from the coping.
-    let lamp_x = -2.55;
-    let lamp_z = platform_z + 0.82;
+    let lamp_x = -2.4;
+    let lamp_z = inner_z - 0.85;
     mesh.add_cylinder(
         Vec3::new(lamp_x, platform_top, lamp_z),
         Vec3::new(lamp_x, platform_top + 2.15, lamp_z),
@@ -544,12 +558,12 @@ fn add_station(mesh: &mut MeshBuilder) {
     );
     add_bench(
         mesh,
-        Vec3::new(-4.3, platform_top, platform_z + 0.72),
+        Vec3::new(-3.8, platform_top, inner_z - 1.15),
         wood,
         iron,
     );
     // Name board, facing the rails.
-    let board_z = platform_z + 0.95;
+    let board_z = inner_z - 0.95;
     mesh.add_cylinder(
         Vec3::new(1.15, platform_top, board_z),
         Vec3::new(1.15, platform_top + 1.35, board_z),
@@ -655,57 +669,144 @@ fn add_footbridge(
     coping: [f32; 3],
     slate: [f32; 3],
 ) {
-    // Span above both roads. Stairs climb along each platform to the deck.
-    let deck_y = 4.25;
-    let span_x = 6.6;
-    let far_z = TRACK_Z[1] - 2.15;
-    let near_z = TRACK_Z[0] + 2.35;
-    mesh.add_box(
-        Vec3::new(span_x, deck_y, (far_z + near_z) * 0.5),
-        Vec3::new(1.55, 0.12, near_z - far_z + 1.4),
-        slate,
-    );
-    for side in [-0.7_f32, 0.7] {
+    // The span and both flights sit past the -X end of the canopy, on
+    // landings of their own, so nothing passes through the roof.
+    let deck_y = 4.72;
+    let half_w = 0.85;
+    let far_z = TRACK_Z[1] - 3.55;
+    let near_z = TRACK_Z[0] + 3.55;
+    let tread = [0.68, 0.64, 0.58];
+    let steps = FLIGHT_STEPS;
+    let run = FLIGHT_RUN;
+    let rise = (deck_y - 0.62) / (steps - 1) as f32;
+
+    // Landings at each end. Flights meet the outer (+X) face and stop there,
+    // so treads, rails and the span do not occupy the same space.
+    let landing_z_half = 0.9;
+    for z in [far_z, near_z] {
         mesh.add_box(
-            Vec3::new(span_x + side, deck_y + 0.42, (far_z + near_z) * 0.5),
-            Vec3::new(0.06, 0.65, near_z - far_z + 1.1),
-            iron,
+            Vec3::new(BRIDGE_X, deck_y, z),
+            Vec3::new(LANDING_HALF_X * 2.0, 0.12, landing_z_half * 2.0),
+            slate,
         );
     }
-    add_stairs(
-        mesh,
-        Vec3::new(3.36, 0.58, far_z),
-        Vec3::X,
-        10,
-        0.41,
-        0.36,
-        1.2,
-        [0.62, 0.58, 0.52],
-    );
-    // Short platform on the outer side of the near road, under the far end.
+    let span_z0 = far_z + landing_z_half;
+    let span_z1 = near_z - landing_z_half;
+    let span_mid_z = (span_z0 + span_z1) * 0.5;
     mesh.add_box(
-        Vec3::new(span_x + 1.6, 0.28, near_z),
-        Vec3::new(5.0, 0.56, 2.15),
+        Vec3::new(BRIDGE_X, deck_y, span_mid_z),
+        Vec3::new(half_w * 2.0, 0.12, span_z1 - span_z0),
+        slate,
+    );
+    mesh.add_box(
+        Vec3::new(BRIDGE_X, deck_y + 1.42, span_mid_z),
+        Vec3::new(half_w * 2.0 + 0.12, 0.08, span_z1 - span_z0),
+        slate,
+    );
+    add_lattice_side(
+        mesh,
+        BRIDGE_X - half_w,
+        span_z0,
+        span_z1,
+        deck_y,
+        deck_y + 1.28,
+        iron,
+    );
+    add_lattice_side(
+        mesh,
+        BRIDGE_X + half_w,
+        span_z0,
+        span_z1,
+        deck_y,
+        deck_y + 1.28,
+        iron,
+    );
+
+    let top_center = BRIDGE_X + LANDING_HALF_X + run * 0.5;
+    let start_x = top_center + (steps - 1) as f32 * run;
+    add_railed_flight(
+        mesh,
+        Vec3::new(start_x, 0.62, far_z),
+        -Vec3::X,
+        steps,
+        rise,
+        run,
+        half_w * 2.0 - 0.2,
+        tread,
+        iron,
+    );
+    add_railed_flight(
+        mesh,
+        Vec3::new(start_x, 0.62, near_z),
+        -Vec3::X,
+        steps,
+        rise,
+        run,
+        half_w * 2.0 - 0.2,
+        tread,
+        iron,
+    );
+
+    // Opposite platform, wide enough for the flight and a landing.
+    let near_inner = TRACK_Z[0] + 1.45;
+    let near_depth = 4.8;
+    let near_center_z = near_inner + near_depth * 0.5;
+    let near_x0 = BRIDGE_X - LANDING_HALF_X - 0.6;
+    let near_x1 = start_x + 1.4;
+    mesh.add_box(
+        Vec3::new((near_x0 + near_x1) * 0.5, 0.31, near_center_z),
+        Vec3::new(near_x1 - near_x0, 0.62, near_depth),
         stone,
     );
     mesh.add_box(
-        Vec3::new(span_x + 1.6, 0.6, near_z - 1.0),
-        Vec3::new(5.06, 0.1, 0.16),
+        Vec3::new((near_x0 + near_x1) * 0.5, 0.66, near_inner + 0.08),
+        Vec3::new(near_x1 - near_x0 + 0.06, 0.1, 0.18),
         coping,
-    );
-    add_stairs(
-        mesh,
-        Vec3::new(span_x + 9.0 * 0.36, 0.56, near_z),
-        -Vec3::X,
-        10,
-        0.41,
-        0.36,
-        1.2,
-        [0.62, 0.58, 0.52],
     );
 }
 
-fn add_stairs(
+fn add_lattice_side(
+    mesh: &mut MeshBuilder,
+    x: f32,
+    z0: f32,
+    z1: f32,
+    y0: f32,
+    y1: f32,
+    iron: [f32; 3],
+) {
+    let posts = 8;
+    for i in 0..=posts {
+        let z = z0 + (z1 - z0) * (i as f32 / posts as f32);
+        mesh.add_cylinder(Vec3::new(x, y0, z), Vec3::new(x, y1, z), 0.035, 5, iron);
+        if i < posts {
+            let z_next = z0 + (z1 - z0) * ((i + 1) as f32 / posts as f32);
+            add_beam(
+                mesh,
+                Vec3::new(x, y0 + 0.15, z),
+                Vec3::new(x, y1 - 0.12, z_next),
+                0.025,
+                iron,
+            );
+            add_beam(
+                mesh,
+                Vec3::new(x, y1 - 0.12, z),
+                Vec3::new(x, y0 + 0.15, z_next),
+                0.025,
+                iron,
+            );
+        }
+    }
+    add_beam(mesh, Vec3::new(x, y1, z0), Vec3::new(x, y1, z1), 0.04, iron);
+    add_beam(
+        mesh,
+        Vec3::new(x, y0 + 0.55, z0),
+        Vec3::new(x, y0 + 0.55, z1),
+        0.03,
+        iron,
+    );
+}
+
+fn add_railed_flight(
     mesh: &mut MeshBuilder,
     start: Vec3,
     direction: Vec3,
@@ -713,27 +814,123 @@ fn add_stairs(
     rise: f32,
     run: f32,
     width: f32,
-    color: [f32; 3],
+    tread: [f32; 3],
+    iron: [f32; 3],
 ) {
     let dir = direction.normalize();
+    let side = dir.cross(Vec3::Y).normalize();
+    let half = width * 0.5;
     for step in 0..steps {
-        let along = dir * (step as f32 * run);
         let top = start.y + step as f32 * rise;
-        let center = Vec3::new(start.x, 0.0, start.z) + along + Vec3::Y * (top - rise * 0.5);
-        // The stairs used here run along X or along Z, never diagonally.
-        let size = if dir.x.abs() > 0.5 {
-            Vec3::new(run, rise, width)
-        } else {
-            Vec3::new(width, rise, run)
-        };
-        mesh.add_box(center, size, color);
+        let at = start + dir * (step as f32 * run);
+        mesh.add_box(
+            Vec3::new(at.x, top - 0.05, at.z),
+            if dir.x.abs() > 0.5 {
+                Vec3::new(run * 0.96, 0.1, width)
+            } else {
+                Vec3::new(width, 0.1, run * 0.96)
+            },
+            tread,
+        );
+    }
+    let top = start + dir * ((steps - 1) as f32 * run) + Vec3::Y * ((steps - 1) as f32 * rise);
+    for sign in [-1.0_f32, 1.0] {
+        let offset = side * (half - 0.04) * sign;
+        add_beam(
+            mesh,
+            start + offset + Vec3::Y * 0.15,
+            top + offset + Vec3::Y * 0.15,
+            0.035,
+            iron,
+        );
+        add_beam(
+            mesh,
+            start + offset + Vec3::Y * 0.95,
+            top + offset + Vec3::Y * 0.95,
+            0.04,
+            iron,
+        );
+        for step in (0..steps).step_by(2) {
+            let at = start + dir * (step as f32 * run) + Vec3::Y * (step as f32 * rise);
+            mesh.add_cylinder(at + offset, at + offset + Vec3::Y * 0.95, 0.03, 5, iron);
+        }
+    }
+}
+
+fn add_beam(mesh: &mut MeshBuilder, a: Vec3, b: Vec3, half: f32, color: [f32; 3]) {
+    let axis = b - a;
+    let len = axis.length();
+    if len < 1e-4 {
+        return;
+    }
+    let dir = axis / len;
+    let helper = if dir.y.abs() > 0.85 { Vec3::X } else { Vec3::Y };
+    let u = dir.cross(helper).normalize() * half;
+    let v = dir.cross(u.normalize()).normalize() * half;
+    let c = [
+        a - u - v,
+        a + u - v,
+        a + u + v,
+        a - u + v,
+        b - u - v,
+        b + u - v,
+        b + u + v,
+        b - u + v,
+    ];
+    let mid = (a + b) * 0.5;
+    mesh.add_quad(c[0], c[1], c[2], c[3], color, mid);
+    mesh.add_quad(c[5], c[4], c[7], c[6], color, mid);
+    mesh.add_quad(c[4], c[5], c[1], c[0], color, mid);
+    mesh.add_quad(c[2], c[6], c[7], c[3], color, mid);
+    mesh.add_quad(c[1], c[5], c[6], c[2], color, mid);
+    mesh.add_quad(c[4], c[0], c[3], c[7], color, mid);
+}
+
+/// Nose and tail of a consist, in the locomotive's forward direction.
+pub const TRAIN_NOSE: f32 = 2.2;
+pub const TRAIN_TAIL: f32 = 11.6;
+
+pub struct BlockSignal {
+    pub lamp: Vec3,
+    pub signal_x: f32,
+    pub clear_x: f32,
+    /// +1 if trains on this road travel toward +X.
+    pub direction: f32,
+    pub track_z: f32,
+}
+
+pub fn block_signals() -> [BlockSignal; 2] {
+    signal_places()
+        .into_iter()
+        .map(|signal| {
+            let direction = -signal.face_x;
+            BlockSignal {
+                lamp: Vec3::new(signal.x + signal.face_x * 0.18, 2.5, signal.z),
+                signal_x: signal.x,
+                clear_x: direction * BLOCK_CLEAR,
+                direction,
+                track_z: signal.track_z,
+            }
+        })
+        .collect::<Vec<_>>()
+        .try_into()
+        .ok()
+        .expect("two signals")
+}
+
+/// Danger from the moment the front passes the signal until the rear has
+/// cleared the block, a long way past the station.
+pub fn block_occupied(front: f32, rear: f32, signal_x: f32, clear_x: f32, direction: f32) -> bool {
+    if direction > 0.0 {
+        front >= signal_x && rear < clear_x
+    } else {
+        front <= signal_x && rear > clear_x
     }
 }
 
 fn add_signals(mesh: &mut MeshBuilder) {
     let post = [0.2, 0.21, 0.24];
     let head = [0.1, 0.11, 0.13];
-    let lamp = [0.72, 0.14, 0.12];
     for signal in signal_places() {
         debug_assert!((signal.z - signal.track_z).abs() > 1.4);
         mesh.add_cylinder(
@@ -748,12 +945,7 @@ fn add_signals(mesh: &mut MeshBuilder) {
             Vec3::new(0.2, 0.62, 0.34),
             head,
         );
-        // Lamp and hood on the face the driver sees.
-        mesh.add_box(
-            Vec3::new(signal.x + signal.face_x * 0.14, 2.48, signal.z),
-            Vec3::new(0.08, 0.16, 0.16),
-            lamp,
-        );
+        // Hood only. The lamp itself is drawn each frame so it can change colour.
         mesh.add_box(
             Vec3::new(signal.x + signal.face_x * 0.18, 2.64, signal.z),
             Vec3::new(0.18, 0.05, 0.24),
@@ -1040,5 +1232,49 @@ mod tests {
                 assert!(signal.face_x > 0.0, "lamp faces trains coming from +X");
             }
         }
+    }
+
+    #[test]
+    fn footbridge_stairs_stay_clear_of_the_canopy() {
+        let top = BRIDGE_X + LANDING_HALF_X + FLIGHT_RUN * 0.5;
+        let start = top + (FLIGHT_STEPS - 1) as f32 * FLIGHT_RUN;
+        let flight_max_x = start + FLIGHT_RUN * 0.5;
+        assert!(
+            flight_max_x < CANOPY_X0 - 1.0,
+            "stairs ({flight_max_x}) overlap the canopy ({CANOPY_X0})"
+        );
+        assert!(BRIDGE_X + LANDING_HALF_X < CANOPY_X0 - 1.0);
+    }
+
+    #[test]
+    fn signal_holds_red_until_the_train_clears_the_block() {
+        let signal = block_signals()
+            .into_iter()
+            .find(|s| s.direction > 0.0)
+            .unwrap();
+        let ahead = signal.signal_x - 3.0;
+        assert!(!block_occupied(
+            ahead,
+            ahead - TRAIN_TAIL - TRAIN_NOSE,
+            signal.signal_x,
+            signal.clear_x,
+            signal.direction,
+        ));
+        let just_past = signal.signal_x + 1.5;
+        assert!(block_occupied(
+            just_past,
+            just_past - 14.0,
+            signal.signal_x,
+            signal.clear_x,
+            signal.direction,
+        ));
+        let rear = signal.clear_x + 2.0;
+        assert!(!block_occupied(
+            rear + 14.0,
+            rear,
+            signal.signal_x,
+            signal.clear_x,
+            signal.direction,
+        ));
     }
 }

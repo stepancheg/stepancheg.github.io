@@ -18,8 +18,12 @@ use web_sys::{
     Node, PointerEvent, WebGl2RenderingContext, WheelEvent,
 };
 
+use crate::geom::MeshBuilder;
 use crate::gpu::{FrameUniforms, GpuMesh, Renderer};
-use crate::scene::{TrainAsset, WheelSpec, FOG_COLOR, LOOP_SPAN, TRACK_Z};
+use crate::scene::{
+    block_occupied, block_signals, TrainAsset, WheelSpec, FOG_COLOR, LOOP_SPAN, TRACK_Z,
+    TRAIN_NOSE, TRAIN_TAIL,
+};
 
 const SPEED: f32 = 8.0;
 const MODE_LIT: f32 = 0.0;
@@ -58,6 +62,7 @@ struct App {
     cloud: GpuMesh,
     wheel: GpuMesh,
     puff: GpuMesh,
+    lamp: GpuMesh,
     trains: [Train; 2],
     input: Rc<RefCell<Input>>,
     elapsed: f32,
@@ -102,6 +107,9 @@ fn boot() -> Result<(), JsValue> {
     let cloud = renderer.upload(&world.cloud)?;
     let wheel = renderer.upload(&world.wheel)?;
     let puff = renderer.upload(&world.puff)?;
+    let mut lamp_builder = MeshBuilder::new();
+    lamp_builder.add_smooth_ellipsoid(Vec3::ZERO, Vec3::ONE, [1.0, 1.0, 1.0]);
+    let lamp = renderer.upload(&lamp_builder.finish())?;
     let trains = [
         upload_train(&renderer, &world.trains[0], TRACK_Z[0], 1.0, -1.6)?,
         upload_train(&renderer, &world.trains[1], TRACK_Z[1], -1.0, 11.0)?,
@@ -118,16 +126,16 @@ fn boot() -> Result<(), JsValue> {
         dragging: false,
         last_x: 0.0,
         last_y: 0.0,
-        yaw: query.yaw.unwrap_or(0.48),
-        pitch: query.pitch.unwrap_or(0.20),
-        distance: query.distance.unwrap_or(42.0),
+        yaw: query.yaw.unwrap_or(0.18),
+        pitch: query.pitch.unwrap_or(0.30),
+        distance: query.distance.unwrap_or(34.0),
         auto_yaw: if reduced_motion {
             0.0
         } else {
             query.time * 0.045
         },
         reduced_motion,
-        target: query.target.unwrap_or(Vec3::new(0.2, 1.5, 0.4)),
+        target: query.target.unwrap_or(Vec3::new(-2.4, 2.2, -2.6)),
     }));
     bind_pointer(&canvas, &input)?;
     let html: &HtmlElement = canvas.unchecked_ref();
@@ -142,6 +150,7 @@ fn boot() -> Result<(), JsValue> {
         cloud,
         wheel,
         puff,
+        lamp,
         trains,
         input,
         elapsed: query.time,
@@ -301,6 +310,43 @@ impl App {
                     model * Mat4::from_translation(offset) * Mat4::from_scale(Vec3::splat(scale));
                 draw(&self.puff, puff_model, MODE_UNLIT, false);
             }
+        }
+
+        if !shadow {
+            self.draw_signals(uniforms);
+        }
+    }
+
+    fn draw_signals(&self, uniforms: &FrameUniforms) {
+        let travel = self.elapsed * SPEED;
+        for signal in block_signals() {
+            let train = self
+                .trains
+                .iter()
+                .find(|train| (train.track_z - signal.track_z).abs() < 0.2);
+            let danger = train.is_some_and(|train| {
+                let x = wrapped(train.origin + train.direction * travel);
+                let front = x + train.direction * TRAIN_NOSE;
+                let rear = x - train.direction * TRAIN_TAIL;
+                block_occupied(
+                    front,
+                    rear,
+                    signal.signal_x,
+                    signal.clear_x,
+                    signal.direction,
+                )
+            });
+            let color = if danger {
+                [1.0, 0.07, 0.04]
+            } else {
+                [0.12, 1.0, 0.28]
+            };
+            let core = Mat4::from_translation(signal.lamp) * Mat4::from_scale(Vec3::splat(0.16));
+            self.renderer
+                .draw_emissive(&self.lamp, &core, &uniforms.view_proj, color, 1.0);
+            let glow = Mat4::from_translation(signal.lamp) * Mat4::from_scale(Vec3::splat(0.30));
+            self.renderer
+                .draw_emissive(&self.lamp, &glow, &uniforms.view_proj, color, 0.28);
         }
     }
 }
