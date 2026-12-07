@@ -747,21 +747,83 @@ fn add_footbridge(
         iron,
     );
 
-    // Opposite platform, wide enough for the flight and a landing.
+    // The opposite platform runs the full length of the station platform.
+    // The footbridge landing and stairs already sit on its far end.
     let near_inner = TRACK_Z[0] + 1.45;
-    let near_depth = 4.8;
+    let near_depth = 5.1;
     let near_center_z = near_inner + near_depth * 0.5;
-    let near_x0 = BRIDGE_X - LANDING_HALF_X - 0.6;
-    let near_x1 = start_x + 1.4;
+    let near_len = STATION_X1 - STATION_X0;
+    let near_mid_x = (STATION_X0 + STATION_X1) * 0.5;
+    let platform_top = 0.62;
     mesh.add_box(
-        Vec3::new((near_x0 + near_x1) * 0.5, 0.31, near_center_z),
-        Vec3::new(near_x1 - near_x0, 0.62, near_depth),
+        Vec3::new(near_mid_x, platform_top * 0.5, near_center_z),
+        Vec3::new(near_len, platform_top, near_depth),
         stone,
     );
     mesh.add_box(
-        Vec3::new((near_x0 + near_x1) * 0.5, 0.66, near_inner + 0.08),
-        Vec3::new(near_x1 - near_x0 + 0.06, 0.1, 0.18),
+        Vec3::new(near_mid_x, platform_top + 0.045, near_inner + 0.08),
+        Vec3::new(near_len + 0.08, 0.1, 0.2),
         coping,
+    );
+
+    let canopy_y = platform_top + 2.55;
+    let canopy_depth = 1.8;
+    let canopy_z = near_inner + canopy_depth * 0.5 - 0.05;
+    mesh.add_box(
+        Vec3::new((CANOPY_X0 + CANOPY_X1) * 0.5, canopy_y, canopy_z),
+        Vec3::new(CANOPY_X1 - CANOPY_X0, 0.1, canopy_depth),
+        slate,
+    );
+    let col_z = near_inner + 0.55;
+    for col_x in [-4.4_f32, -1.8, 0.8, 3.4, 5.6] {
+        mesh.add_cylinder(
+            Vec3::new(col_x, platform_top, col_z),
+            Vec3::new(col_x, canopy_y - 0.05, col_z),
+            0.055,
+            6,
+            iron,
+        );
+        mesh.add_box(
+            Vec3::new(col_x, canopy_y - 0.08, col_z),
+            Vec3::new(0.16, 0.08, 0.16),
+            iron,
+        );
+    }
+    add_sawtooth_valance(
+        mesh,
+        CANOPY_X0 + 0.15,
+        CANOPY_X1 - 0.15,
+        canopy_y - 0.05,
+        near_inner - 0.02,
+        0.4,
+        0.26,
+        iron,
+    );
+    let wood = [0.46, 0.30, 0.18];
+    add_bench(
+        mesh,
+        Vec3::new(2.2, platform_top, near_inner + 1.15),
+        wood,
+        iron,
+    );
+    let lamp_x = -1.6;
+    let lamp_z = near_inner + 0.9;
+    mesh.add_cylinder(
+        Vec3::new(lamp_x, platform_top, lamp_z),
+        Vec3::new(lamp_x, platform_top + 2.15, lamp_z),
+        0.045,
+        6,
+        iron,
+    );
+    mesh.add_box(
+        Vec3::new(lamp_x, platform_top + 2.28, lamp_z),
+        Vec3::new(0.28, 0.22, 0.28),
+        [0.95, 0.84, 0.45],
+    );
+    mesh.add_box(
+        Vec3::new(lamp_x, platform_top + 2.42, lamp_z),
+        Vec3::new(0.36, 0.06, 0.36),
+        iron,
     );
 }
 
@@ -1244,6 +1306,10 @@ mod tests {
             "stairs ({flight_max_x}) overlap the canopy ({CANOPY_X0})"
         );
         assert!(BRIDGE_X + LANDING_HALF_X < CANOPY_X0 - 1.0);
+        // Both flights, including the landing, sit on the full-length platforms.
+        let flight_min_x = BRIDGE_X - LANDING_HALF_X;
+        assert!(flight_min_x > STATION_X0);
+        assert!(flight_max_x < STATION_X1);
     }
 
     #[test]
