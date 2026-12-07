@@ -438,6 +438,13 @@ const FLIGHT_RUN: f32 = 0.46;
 /// The next post after a starter is a full circuit away, so the departure
 /// block ends here instead of running all the way around.
 const BLOCK_CLEAR: f32 = 68.0;
+/// Station-end homes and the opposite road's starters used to stand just
+/// off the platform. They now sit this much further out, still as a pair.
+const END_SIGNAL_EXTRA: f32 = 10.0;
+const WEST_END_X: f32 = STATION_X0 - 1.5 - END_SIGNAL_EXTRA;
+const EAST_END_X: f32 = STATION_X1 + 1.8 + END_SIGNAL_EXTRA;
+/// How far short of a red post a train stops.
+const SIGNAL_STAND_OFF: f32 = 3.2;
 
 struct SignalPlace {
     x: f32,
@@ -447,48 +454,50 @@ struct SignalPlace {
     track_z: f32,
 }
 
-/// Distant homes, platform homes, and starters. Every post stands on the
-/// outer side of its own road. Homes face arriving trains; starters stand
-/// just beyond the departure end of the platform.
+/// Distant homes, then one pair at each station end. Each post stands on the
+/// left of its own road (British left-hand running), which is the outer side.
+/// At an end the arriving road's home and the departing road's starter share
+/// one along-track position, about 10 m beyond the old platform-end homes.
+/// Distants move out with them so they stay an approach block ahead.
 fn signal_places() -> Vec<SignalPlace> {
     let beside = 1.9;
     let mut places = Vec::new();
     let near_z = TRACK_Z[0] + beside;
-    // Road running toward +X.
+    // Road running toward +X. Left is +Z.
     places.push(SignalPlace {
-        x: -32.0,
+        x: -32.0 - END_SIGNAL_EXTRA,
         z: near_z,
         face_x: -1.0,
         track_z: TRACK_Z[0],
     });
     places.push(SignalPlace {
-        x: STATION_X0 - 1.5,
+        x: WEST_END_X,
         z: near_z,
         face_x: -1.0,
         track_z: TRACK_Z[0],
     });
     places.push(SignalPlace {
-        x: STATION_X1 + 1.8,
+        x: EAST_END_X,
         z: near_z,
         face_x: -1.0,
         track_z: TRACK_Z[0],
     });
     let far_z = TRACK_Z[1] - beside;
-    // Road running toward -X.
+    // Road running toward -X. Left is -Z.
     places.push(SignalPlace {
-        x: 34.0,
+        x: 34.0 + END_SIGNAL_EXTRA,
         z: far_z,
         face_x: 1.0,
         track_z: TRACK_Z[1],
     });
     places.push(SignalPlace {
-        x: STATION_X1 + 1.8,
+        x: EAST_END_X,
         z: far_z,
         face_x: 1.0,
         track_z: TRACK_Z[1],
     });
     places.push(SignalPlace {
-        x: STATION_X0 - 1.5,
+        x: WEST_END_X,
         z: far_z,
         face_x: 1.0,
         track_z: TRACK_Z[1],
@@ -1423,13 +1432,47 @@ pub fn initial_freight(road: usize) -> FreightState {
     // Near enough to the first red that the up freight is held while the
     // passenger is still at the platform. The down freight starts further
     // out and meets a later red on its own.
-    let x = if road == 0 { -36.0 } else { 96.0 };
+    let x = if road == 0 { -46.0 } else { 96.0 };
     FreightState {
         x,
         speed: spec.cruise,
         travelled: 0.0,
         effort: Effort::Cruising,
     }
+}
+
+/// The timetable step would put this passenger past a red that still has the
+/// freight in front of it. Homes and starters both count.
+fn passenger_held(
+    run: &TrainRun,
+    motion: &TrainMotion,
+    freight: FreightState,
+    spec: &FreightSpec,
+) -> bool {
+    let front = motion.x + run.direction * TRAIN_NOSE;
+    let f_front = freight.x + spec.direction * spec.nose;
+    let f_rear = freight.x - spec.direction * spec.tail;
+    for signal in block_signals() {
+        if (signal.track_z - run.track_z).abs() > 0.2 || signal.direction != run.direction {
+            continue;
+        }
+        if !block_occupied(
+            f_front,
+            f_rear,
+            signal.signal_x,
+            signal.clear_x,
+            signal.direction,
+        ) {
+            continue;
+        }
+        let stand = signal.signal_x - run.direction * SIGNAL_STAND_OFF;
+        let past_stand = forward_delta(stand, front, run.direction);
+        let freight_ahead = forward_delta(front, f_rear, run.direction) < 100.0;
+        if past_stand > 0.0 && past_stand < 90.0 && freight_ahead {
+            return true;
+        }
+    }
+    false
 }
 
 /// How far `to` lies ahead of `from` in the direction of travel, in `[0, LOOP_SPAN)`.
@@ -1457,7 +1500,6 @@ fn step_freight(
             stop_dist = Some(stop_dist.map(|have| have.min(dist)).unwrap_or(dist));
         }
     };
-    const STAND_OFF: f32 = 3.2;
     const FOLLOW_GAP: f32 = 8.0;
     for signal in block_signals() {
         if (signal.track_z - spec.track_z).abs() > 0.2 || signal.direction * spec.direction < 0.0 {
@@ -1473,7 +1515,7 @@ fn step_freight(
         if !occupied {
             continue;
         }
-        let stand_x = signal.signal_x - spec.direction * STAND_OFF;
+        let stand_x = signal.signal_x - spec.direction * SIGNAL_STAND_OFF;
         consider(forward_delta(front, stand_x, spec.direction));
     }
     let rear_limit = p_rear - spec.direction * FOLLOW_GAP;
@@ -1663,6 +1705,9 @@ struct SmokeSource {
 /// born, in world space.
 pub struct Traffic {
     freight: [FreightState; 2],
+    /// Timetable clock for each passenger. It pauses while that train is
+    /// held at a red, so the same run still stops centred once it is released.
+    passenger_time: [f32; 2],
     smoke: Smoke,
     time: f32,
 }
@@ -1671,6 +1716,7 @@ impl Traffic {
     pub fn new() -> Self {
         Self {
             freight: [initial_freight(0), initial_freight(1)],
+            passenger_time: [0.0, 0.0],
             smoke: Smoke::new(4),
             time: 0.0,
         }
@@ -1684,6 +1730,7 @@ impl Traffic {
         if target + 1e-4 < self.time {
             let fresh = Traffic::new();
             self.freight = fresh.freight;
+            self.passenger_time = fresh.passenger_time;
             self.smoke = fresh.smoke;
             self.time = 0.0;
         }
@@ -1694,23 +1741,30 @@ impl Traffic {
     }
 
     fn step(&mut self, dt: f32) {
-        let t1 = self.time + dt;
         let runs = train_runs();
+        let specs = freight_specs();
+        for road in 0..2 {
+            let next = self.passenger_time[road] + dt;
+            let motion = passenger_motion(&runs[road], next);
+            if !passenger_held(&runs[road], &motion, self.freight[road], &specs[road]) {
+                self.passenger_time[road] = next;
+            }
+        }
         for road in 0..2 {
             step_freight(
                 &mut self.freight[road],
-                &freight_specs()[road],
+                &specs[road],
                 &runs[road],
-                t1,
+                self.passenger_time[road],
                 dt,
             );
         }
-        let sources = self.sources_at(t1);
+        let sources = self.sources_at();
         self.smoke.step(dt, &sources);
-        self.time = t1;
+        self.time += dt;
     }
 
-    fn sources_at(&self, time: f32) -> [SmokeSource; 4] {
+    fn sources_at(&self) -> [SmokeSource; 4] {
         let runs = train_runs();
         let specs = freight_specs();
         let mut sources = [
@@ -1736,7 +1790,7 @@ impl Traffic {
             },
         ];
         for road in 0..2 {
-            let motion = passenger_motion(&runs[road], time);
+            let motion = passenger_motion(&runs[road], self.passenger_time[road]);
             sources[road] = SmokeSource {
                 chimney: chimney_world(motion.x, runs[road].track_z, runs[road].direction),
                 speed: motion.speed,
@@ -1754,9 +1808,13 @@ impl Traffic {
 
     pub fn origin(&self, road: usize, service: Service) -> f32 {
         match service {
-            Service::Passenger => train_origin_x(&train_runs()[road], self.time),
+            Service::Passenger => train_origin_x(&train_runs()[road], self.passenger_time[road]),
             Service::Freight => self.freight[road].x,
         }
+    }
+
+    pub fn passenger_clock(&self, road: usize) -> f32 {
+        self.passenger_time[road]
     }
 
     pub fn freight_travelled(&self, road: usize) -> f32 {
@@ -1962,22 +2020,35 @@ fn add_terrace(
             0.7,
             1.15,
         );
-        let door_color = door_color(rng);
-        mesh.add_box(
-            Vec3::new(door_x, 1.15, front_z + face * 0.04),
-            Vec3::new(0.92, 2.15, 0.06),
-            [0.93, 0.92, 0.88],
-        );
-        mesh.add_box(
-            Vec3::new(door_x, 1.08, front_z + face * 0.07),
-            Vec3::new(0.72, 1.9, 0.05),
-            door_color,
-        );
+        let door_paint = door_color(rng);
+        add_house_door(mesh, door_x, front_z, face, door_paint);
         for (dx, uy) in [(-0.55_f32, eaves * 0.74), (0.55, eaves * 0.74)] {
             add_sash(
                 mesh,
                 Vec3::new(hx + dx, uy, front_z + face * 0.04),
                 face,
+                0.62,
+                0.95,
+            );
+        }
+        // Rear elevation, facing the town. Same sash proportions as the
+        // street front, set just proud of the brick so the panes do not
+        // fight the wall.
+        let rear = -face;
+        let rear_wall = back_z;
+        add_sash(
+            mesh,
+            Vec3::new(bay_x, 1.45, rear_wall + rear * 0.04),
+            rear,
+            0.7,
+            1.15,
+        );
+        add_house_door(mesh, door_x, rear_wall, rear, door_paint);
+        for (dx, uy) in [(-0.55_f32, eaves * 0.74), (0.55, eaves * 0.74)] {
+            add_sash(
+                mesh,
+                Vec3::new(hx + dx, uy, rear_wall + rear * 0.04),
+                rear,
                 0.62,
                 0.95,
             );
@@ -1998,6 +2069,10 @@ fn add_terrace(
             );
         }
     }
+    // A small sash in each exposed gable end, high on the end wall.
+    let gable_y = eaves - 0.9;
+    add_sash_x(mesh, Vec3::new(x0 - 0.04, gable_y, zc), -1.0, 0.52, 0.78);
+    add_sash_x(mesh, Vec3::new(x1 + 0.04, gable_y, zc), 1.0, 0.52, 0.78);
 }
 
 fn add_wall_run(mesh: &mut MeshBuilder, x0: f32, x1: f32, z: f32, h: f32, brick: [f32; 3]) {
@@ -2024,6 +2099,31 @@ fn add_sash(mesh: &mut MeshBuilder, center: Vec3, face: f32, w: f32, h: f32) {
         center + Vec3::new(0.0, 0.0, face * 0.02),
         Vec3::new(w * 0.72, h * 0.78, 0.03),
         glass,
+    );
+}
+
+/// A sash on a wall that faces ±X. `w` runs along the wall.
+fn add_sash_x(mesh: &mut MeshBuilder, center: Vec3, face_x: f32, w: f32, h: f32) {
+    let frame = [0.94, 0.94, 0.91];
+    let glass = [0.55, 0.70, 0.76];
+    mesh.add_box(center, Vec3::new(0.05, h, w), frame);
+    mesh.add_box(
+        center + Vec3::new(face_x * 0.02, 0.0, 0.0),
+        Vec3::new(0.03, h * 0.78, w * 0.72),
+        glass,
+    );
+}
+
+fn add_house_door(mesh: &mut MeshBuilder, x: f32, wall_z: f32, face: f32, color: [f32; 3]) {
+    mesh.add_box(
+        Vec3::new(x, 1.15, wall_z + face * 0.04),
+        Vec3::new(0.92, 2.15, 0.06),
+        [0.93, 0.92, 0.88],
+    );
+    mesh.add_box(
+        Vec3::new(x, 1.08, wall_z + face * 0.07),
+        Vec3::new(0.72, 1.9, 0.05),
+        color,
     );
 }
 
@@ -2064,12 +2164,31 @@ fn add_semis(rng: &mut Rng, mesh: &mut MeshBuilder, x: f32, z: f32) {
         add_sash(mesh, Vec3::new(bx, 1.4, z + d * 0.5 + 0.72), 1.0, 0.85, 1.3);
         add_sash(mesh, Vec3::new(bx, 4.3, z + d * 0.5 + 0.72), 1.0, 0.7, 1.05);
         let dx = x + side * 4.3;
+        let paint = door_color(rng);
         mesh.add_box(
             Vec3::new(dx, 1.15, z + d * 0.5 + 0.05),
             Vec3::new(0.85, 2.2, 0.08),
-            door_color(rng),
+            paint,
         );
+        let rear = z - d * 0.5;
+        add_sash(mesh, Vec3::new(bx, 1.4, rear - 0.04), -1.0, 0.85, 1.3);
+        add_sash(mesh, Vec3::new(bx, 4.3, rear - 0.04), -1.0, 0.7, 1.05);
+        add_house_door(mesh, dx, rear, -1.0, paint);
     }
+    add_sash_x(
+        mesh,
+        Vec3::new(x - w * 0.5 - 0.04, eaves - 1.05, z),
+        -1.0,
+        0.55,
+        0.8,
+    );
+    add_sash_x(
+        mesh,
+        Vec3::new(x + w * 0.5 + 0.04, eaves - 1.05, z),
+        1.0,
+        0.55,
+        0.8,
+    );
     mesh.add_box(
         Vec3::new(x, eaves + 2.7, z),
         Vec3::new(0.7, 1.3, 0.7),
@@ -2134,6 +2253,25 @@ fn add_villa(rng: &mut Rng, mesh: &mut MeshBuilder, x: f32, z: f32) {
         Vec3::new(x + 2.3, 1.15, z + d * 0.5 + 0.92),
         Vec3::new(0.9, 2.15, 0.06),
         [0.15, 0.28, 0.22],
+    );
+    let rear = z - d * 0.5;
+    add_sash(mesh, Vec3::new(x - 1.4, 1.5, rear - 0.04), -1.0, 1.1, 1.35);
+    add_sash(mesh, Vec3::new(x - 1.4, 4.6, rear - 0.04), -1.0, 0.95, 1.05);
+    add_sash(mesh, Vec3::new(x + 1.6, 4.5, rear - 0.04), -1.0, 0.7, 0.95);
+    add_house_door(mesh, x + 2.2, rear, -1.0, [0.15, 0.28, 0.22]);
+    add_sash_x(
+        mesh,
+        Vec3::new(x - w * 0.5 - 0.04, eaves - 1.1, z),
+        -1.0,
+        0.55,
+        0.85,
+    );
+    add_sash_x(
+        mesh,
+        Vec3::new(x + w * 0.5 + 0.04, eaves - 1.1, z),
+        1.0,
+        0.55,
+        0.85,
     );
     for sx in [-2.2_f32, 2.2] {
         mesh.add_box(
@@ -2838,6 +2976,110 @@ mod tests {
     }
 
     #[test]
+    fn station_ends_pair_a_home_with_a_starter_ten_metres_out() {
+        let places = signal_places();
+        assert!(
+            (WEST_END_X - (STATION_X0 - 1.5) + END_SIGNAL_EXTRA).abs() < 1e-3,
+            "west pair should be 10 m beyond the old home"
+        );
+        assert!((EAST_END_X - (STATION_X1 + 1.8) - END_SIGNAL_EXTRA).abs() < 1e-3);
+        for end_x in [WEST_END_X, EAST_END_X] {
+            let pair: Vec<_> = places
+                .iter()
+                .filter(|signal| (signal.x - end_x).abs() < 0.05)
+                .collect();
+            assert_eq!(pair.len(), 2, "one post per road at x={end_x}");
+            assert!(
+                (pair[0].track_z - pair[1].track_z).abs() > 2.0,
+                "the pair stands on opposite roads"
+            );
+            assert!(pair[0].face_x * pair[1].face_x < 0.0);
+            for signal in &pair {
+                // face_x points at approaching trains, so travel is the other way
+                // and the left-hand side is the outer side of that road.
+                let left = -signal.face_x * signal.track_z.signum();
+                assert!(
+                    left > 0.0 && (signal.z - signal.track_z).abs() > 1.5,
+                    "post at {end_x} should stand on the left of its own track"
+                );
+                assert!((signal.z - signal.track_z).signum() == signal.track_z.signum());
+            }
+        }
+        // No second starter left behind nearer the platform.
+        for run in train_runs() {
+            let on_road: Vec<_> = block_signals()
+                .into_iter()
+                .filter(|signal| signal.direction == run.direction)
+                .collect();
+            assert_eq!(on_road.len(), 3);
+            let starter_x = on_road
+                .iter()
+                .map(|signal| signal.signal_x)
+                .max_by(|a, b| {
+                    (a * run.direction)
+                        .partial_cmp(&(b * run.direction))
+                        .unwrap()
+                })
+                .unwrap();
+            let platform_end = if run.direction > 0.0 {
+                STATION_X1
+            } else {
+                STATION_X0
+            };
+            assert!(
+                run.direction * (starter_x - platform_end) > 10.0,
+                "starter {starter_x} should be past the platform"
+            );
+            let between = on_road.iter().any(|signal| {
+                let along = run.direction * (signal.signal_x - platform_end);
+                along > 0.5 && (signal.signal_x - starter_x).abs() > 0.5
+            });
+            assert!(
+                !between,
+                "the starter is the only post beyond the departure end"
+            );
+        }
+    }
+
+    #[test]
+    fn a_clear_section_is_not_held_at_danger() {
+        for signal in block_signals() {
+            let dir = signal.direction;
+            let before = signal.signal_x - dir * 6.0;
+            assert!(
+                !block_occupied(
+                    before,
+                    before - dir * 18.0,
+                    signal.signal_x,
+                    signal.clear_x,
+                    dir
+                ),
+                "a train that has not reached the post is not in section"
+            );
+            let beyond = signal.clear_x + dir * 2.0;
+            assert!(
+                !block_occupied(
+                    beyond + dir * 16.0,
+                    beyond,
+                    signal.signal_x,
+                    signal.clear_x,
+                    dir
+                ),
+                "once the rear has cleared {}, the signal should be green",
+                signal.clear_x
+            );
+            let inside = signal.signal_x + dir * 3.0;
+            assert!(block_occupied(
+                inside + dir * 4.0,
+                inside - dir * 6.0,
+                signal.signal_x,
+                signal.clear_x,
+                dir
+            ));
+        }
+    }
+
+    #[test]
     fn trains_dwell_on_different_clocks_and_the_starter_clears() {
         let runs = train_runs();
         let periods: Vec<f32> = runs.iter().map(|run| run_profile(run).period).collect();
@@ -2859,7 +3101,7 @@ mod tests {
             .unwrap();
         let home = block_signals()
             .into_iter()
-            .find(|s| s.direction > 0.0 && s.signal_x < STATION_X0 && s.signal_x > -20.0)
+            .find(|s| s.direction > 0.0 && (s.clear_x - starter.signal_x).abs() < 0.3)
             .unwrap();
         assert!(
             !block_occupied(front, rear, starter.signal_x, starter.clear_x, 1.0),
@@ -3197,7 +3439,7 @@ mod tests {
             let time = step as f32 * dt;
             traffic.advance_to(time);
             for road in 0..2 {
-                let passenger = passenger_motion(&runs[road], time);
+                let passenger = passenger_motion(&runs[road], traffic.passenger_clock(road));
                 let freight = traffic.freight[road];
                 let spec = &specs[road];
                 let p_span = consist_span(passenger.x, spec.direction, TRAIN_NOSE, TRAIN_TAIL);
@@ -3223,6 +3465,37 @@ mod tests {
                         signal.clear_x,
                         signal.direction,
                     );
+                    let freight_rear = freight.x - spec.direction * spec.tail;
+                    let freight_in = block_occupied(
+                        front,
+                        freight_rear,
+                        signal.signal_x,
+                        signal.clear_x,
+                        signal.direction,
+                    );
+                    let p_front = passenger.x + spec.direction * TRAIN_NOSE;
+                    let p_rear = passenger.x - spec.direction * TRAIN_TAIL;
+                    // Entering a section that still holds the other train.
+                    // The other train's rear being a short way ahead means it
+                    // is in front, not a train this one has already passed.
+                    let ran_into = |this_front: f32, other_rear: f32| {
+                        let beyond = forward_delta(signal.signal_x, this_front, spec.direction);
+                        beyond > 0.2
+                            && beyond < 90.0
+                            && forward_delta(this_front, other_rear, spec.direction) < 100.0
+                    };
+                    if occupied && ran_into(front, p_rear) {
+                        panic!(
+                            "freight passed a red at {:.1} on road {road} at t={time:.2}: freight {:.1} front {:.1} passenger {:.1} rear {:.1}",
+                            signal.signal_x, freight.x, front, passenger.x, p_rear
+                        );
+                    }
+                    if freight_in && ran_into(p_front, freight_rear) {
+                        panic!(
+                            "passenger passed a red at {:.1} on road {road} at t={time:.2}: passenger {:.1} freight {:.1} rear {:.1}",
+                            signal.signal_x, passenger.x, freight.x, freight_rear
+                        );
+                    }
                     if !occupied || freight.speed > 0.2 {
                         continue;
                     }

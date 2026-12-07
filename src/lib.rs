@@ -360,13 +360,13 @@ impl App {
                 .draw_textured(&self.nameboard, &self.name_tex, &uniforms.view_proj);
         }
 
-        let sim_time = self.traffic.time();
         for train in &self.trains {
             let x = self.traffic.origin(train.road, train.service);
             let travelled = match train.service {
-                Service::Passenger => {
-                    distance_travelled(&crate::scene::train_runs()[train.road], sim_time)
-                }
+                Service::Passenger => distance_travelled(
+                    &crate::scene::train_runs()[train.road],
+                    self.traffic.passenger_clock(train.road),
+                ),
                 Service::Freight => self.traffic.freight_travelled(train.road),
             };
             let model = Mat4::from_translation(Vec3::new(x, 0.0, train.track_z))
