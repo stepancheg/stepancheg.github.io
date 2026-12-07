@@ -5,9 +5,12 @@
 
 use glam::Vec3;
 
+/// Position, normal, sRGB color, specular strength, diffuse wrap.
+pub const VERTEX_FLOATS: usize = 11;
+
 #[derive(Clone, Debug)]
 pub struct MeshData {
-    /// Interleaved position (xyz), normal (xyz), and sRGB color (rgb).
+    /// Interleaved position (xyz), normal (xyz), sRGB color (rgb), specular, wrap.
     pub vertices: Vec<f32>,
     pub indices: Vec<u32>,
 }
@@ -16,6 +19,10 @@ pub struct MeshData {
 pub struct MeshBuilder {
     pub vertices: Vec<f32>,
     pub indices: Vec<u32>,
+    /// Specular strength copied into vertices pushed after this is set.
+    pub specular: f32,
+    /// Diffuse wrap copied into vertices pushed after this is set.
+    pub wrap: f32,
 }
 
 impl MeshBuilder {
@@ -23,6 +30,8 @@ impl MeshBuilder {
         Self {
             vertices: Vec::new(),
             indices: Vec::new(),
+            specular: 0.0,
+            wrap: 0.0,
         }
     }
 
@@ -34,10 +43,21 @@ impl MeshBuilder {
     }
 
     pub fn push(&mut self, position: Vec3, normal: Vec3, color: [f32; 3]) -> u32 {
-        let index = (self.vertices.len() / 9) as u32;
+        self.push_shaded(position, normal, color, self.specular, self.wrap)
+    }
+
+    fn push_shaded(
+        &mut self,
+        position: Vec3,
+        normal: Vec3,
+        color: [f32; 3],
+        specular: f32,
+        wrap: f32,
+    ) -> u32 {
+        let index = (self.vertices.len() / VERTEX_FLOATS) as u32;
         self.vertices.extend_from_slice(&[
             position.x, position.y, position.z, normal.x, normal.y, normal.z, color[0], color[1],
-            color[2],
+            color[2], specular, wrap,
         ]);
         index
     }
@@ -317,8 +337,125 @@ impl MeshBuilder {
         }
     }
 
+    /// A leafy crown: the same shared-vertex ellipsoid, pulled a little out of
+    /// round, with soft normals and a darker underside.
+    pub fn add_foliage_ellipsoid(&mut self, center: Vec3, radii: Vec3, color: [f32; 3]) {
+        let stacks = 10u32;
+        let slices = 16u32;
+        let north_dir = Vec3::Y;
+        let south_dir = -Vec3::Y;
+        let north = self.push_shaded(
+            center + Vec3::Y * radii.y * (1.0 + 0.04 * foliage_noise(0.0, 1.0, 0.0)),
+            (Vec3::Y + foliage_jitter(north_dir) * 0.2).normalize(),
+            foliage_color(color, north_dir),
+            0.0,
+            FOLIAGE_WRAP,
+        );
+        let south = self.push_shaded(
+            center - Vec3::Y * radii.y * (1.0 + 0.04 * foliage_noise(0.0, -1.0, 0.0)),
+            (-Vec3::Y + foliage_jitter(south_dir) * 0.2).normalize(),
+            foliage_color(color, south_dir),
+            0.0,
+            FOLIAGE_WRAP,
+        );
+        let mut rings: Vec<Vec<u32>> = Vec::with_capacity(stacks as usize - 1);
+        for i in 1..stacks {
+            let phi = i as f32 / stacks as f32 * std::f32::consts::PI;
+            let mut ring = Vec::with_capacity(slices as usize);
+            for j in 0..slices {
+                let theta = j as f32 / slices as f32 * std::f32::consts::TAU;
+                let dir = Vec3::new(phi.sin() * theta.cos(), phi.cos(), phi.sin() * theta.sin());
+                let lump = 1.0 + 0.055 * foliage_noise(dir.x, dir.y, dir.z);
+                let local = Vec3::new(dir.x * radii.x, dir.y * radii.y, dir.z * radii.z);
+                let base = Vec3::new(dir.x / radii.x, dir.y / radii.y, dir.z / radii.z).normalize();
+                let normal = (base + foliage_jitter(dir) * 0.28).normalize();
+                ring.push(self.push_shaded(
+                    center + local * lump,
+                    normal,
+                    foliage_color(color, dir),
+                    0.0,
+                    FOLIAGE_WRAP,
+                ));
+            }
+            rings.push(ring);
+        }
+        let n = slices as usize;
+        for j in 0..n {
+            let j1 = (j + 1) % n;
+            self.add_indexed_tri(north, rings[0][j1], rings[0][j], center);
+            self.add_indexed_tri(
+                south,
+                rings[rings.len() - 1][j],
+                rings[rings.len() - 1][j1],
+                center,
+            );
+        }
+        for band in 0..rings.len() - 1 {
+            for j in 0..n {
+                let j1 = (j + 1) % n;
+                let a = rings[band][j];
+                let b = rings[band][j1];
+                let c = rings[band + 1][j];
+                let d = rings[band + 1][j1];
+                self.add_indexed_tri(a, b, d, center);
+                self.add_indexed_tri(a, d, c, center);
+            }
+        }
+    }
+
+    /// A conifer tier. The silhouette wobbles, and the lower edge is darker.
+    pub fn add_foliage_cone(
+        &mut self,
+        base: Vec3,
+        apex: Vec3,
+        radius: f32,
+        sides: u32,
+        color: [f32; 3],
+    ) {
+        let axis = apex - base;
+        let height = axis.length();
+        if height < 1e-5 || radius <= 0.0 {
+            return;
+        }
+        let dir = axis / height;
+        let helper = if dir.y.abs() > 0.85 { Vec3::X } else { Vec3::Y };
+        let tangent = dir.cross(helper).normalize();
+        let bitangent = dir.cross(tangent).normalize();
+        let sides = sides.max(3);
+        let mut ring = Vec::with_capacity(sides as usize);
+        for i in 0..sides {
+            let theta = i as f32 / sides as f32 * std::f32::consts::TAU;
+            let radial = tangent * theta.cos() + bitangent * theta.sin();
+            let lump = 1.0 + 0.06 * foliage_noise(theta.cos(), 0.15, theta.sin());
+            let position = base + radial * radius * lump + dir * (height * 0.04 * lump);
+            let normal = (radial * height - dir * radius
+                + foliage_jitter(radial + dir * 0.2) * (radius * 0.35))
+                .normalize();
+            ring.push(self.push_shaded(
+                position,
+                normal,
+                foliage_color(color, radial * 0.85 - dir * 0.35),
+                0.0,
+                FOLIAGE_WRAP,
+            ));
+        }
+        let interior = base + dir * (height * 0.3);
+        for i in 0..sides as usize {
+            let j = (i + 1) % sides as usize;
+            let slant = self.normal_of(ring[i]) + self.normal_of(ring[j]);
+            let apex_index = self.push_shaded(
+                apex + tangent * (radius * 0.03 * foliage_noise(0.2, 1.0, i as f32)),
+                slant.normalize(),
+                foliage_color(color, dir),
+                0.0,
+                FOLIAGE_WRAP,
+            );
+            self.add_indexed_tri(ring[i], ring[j], apex_index, interior);
+        }
+    }
+
     fn normal_of(&self, index: u32) -> Vec3 {
-        let o = index as usize * 9;
+        let o = index as usize * VERTEX_FLOATS;
         Vec3::new(
             self.vertices[o + 3],
             self.vertices[o + 4],
@@ -341,7 +478,7 @@ impl MeshBuilder {
     }
 
     fn position(&self, index: u32) -> Vec3 {
-        let o = index as usize * 9;
+        let o = index as usize * VERTEX_FLOATS;
         Vec3::new(self.vertices[o], self.vertices[o + 1], self.vertices[o + 2])
     }
 }
@@ -396,6 +533,37 @@ pub fn sky_color(up: f32) -> [f32; 3] {
     }
 }
 
+const FOLIAGE_WRAP: f32 = 0.42;
+
+fn foliage_noise(x: f32, y: f32, z: f32) -> f32 {
+    let ix = (x * 19.0).round() as i32;
+    let iy = (y * 19.0).round() as i32;
+    let iz = (z * 19.0).round() as i32;
+    let mut n = ix
+        .wrapping_mul(374761393)
+        .wrapping_add(iy.wrapping_mul(668265263))
+        .wrapping_add(iz.wrapping_mul(1_440_671_489));
+    n = (n ^ (n >> 13)).wrapping_mul(1_274_126_177);
+    (n & 0x00ff_ffff) as f32 / 16_777_215.0 * 2.0 - 1.0
+}
+
+fn foliage_jitter(dir: Vec3) -> Vec3 {
+    Vec3::new(
+        foliage_noise(dir.y, dir.z, dir.x),
+        foliage_noise(dir.z, dir.x, dir.y),
+        foliage_noise(dir.x + 1.7, dir.y, dir.z),
+    )
+}
+
+/// Lighter on the crown, darker underneath and toward the trunk.
+fn foliage_color(color: [f32; 3], dir: Vec3) -> [f32; 3] {
+    let n = dir.normalize_or_zero();
+    let top = n.y * 0.5 + 0.5;
+    let rim = n.x.hypot(n.z).clamp(0.0, 1.0);
+    let shade = 0.55 + 0.22 * rim + 0.38 * top;
+    scale_color(color, shade)
+}
+
 pub fn lerp_color(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
     [
         a[0] + (b[0] - a[0]) * t,
@@ -420,11 +588,11 @@ mod tests {
         let mut normals = Vec::new();
         for tri in mesh.indices.chunks(3) {
             let p = |index: u32| {
-                let o = index as usize * 9;
+                let o = index as usize * VERTEX_FLOATS;
                 Vec3::new(mesh.vertices[o], mesh.vertices[o + 1], mesh.vertices[o + 2])
             };
             let stored = {
-                let o = tri[0] as usize * 9;
+                let o = tri[0] as usize * VERTEX_FLOATS;
                 Vec3::new(
                     mesh.vertices[o + 3],
                     mesh.vertices[o + 4],
@@ -453,7 +621,7 @@ mod tests {
         }
         // Every stored normal, placed at a vertex, points away from the center.
         for tri in mesh.indices.chunks(3) {
-            let o = tri[0] as usize * 9;
+            let o = tri[0] as usize * VERTEX_FLOATS;
             let position = Vec3::new(mesh.vertices[o], mesh.vertices[o + 1], mesh.vertices[o + 2]);
             let normal = Vec3::new(
                 mesh.vertices[o + 3],
@@ -496,7 +664,7 @@ mod tests {
         let mut axial = 0;
         let mut varied_side = false;
         let mut previous_radial = None;
-        for chunk in mesh.vertices.chunks(9) {
+        for chunk in mesh.vertices.chunks(VERTEX_FLOATS) {
             let normal = Vec3::new(chunk[3], chunk[4], chunk[5]);
             if normal.y.abs() < 0.05 {
                 radial += 1;
@@ -524,8 +692,8 @@ mod tests {
     fn smooth_foliage_shares_vertices_and_varies_normals() {
         let mut mesh = MeshBuilder::new();
         let center = Vec3::new(2.0, 3.0, -1.0);
-        mesh.add_smooth_ellipsoid(center, Vec3::new(1.2, 0.8, 1.0), [0.2, 0.6, 0.3]);
-        mesh.add_smooth_cone(
+        mesh.add_foliage_ellipsoid(center, Vec3::new(1.2, 0.8, 1.0), [0.2, 0.6, 0.3]);
+        mesh.add_foliage_cone(
             Vec3::new(-2.0, 0.0, 0.0),
             Vec3::new(-2.0, 2.2, 0.0),
             1.0,
@@ -533,7 +701,7 @@ mod tests {
             [0.2, 0.5, 0.25],
         );
         let mesh = mesh.finish();
-        let vertex_count = mesh.vertices.len() / 9;
+        let vertex_count = mesh.vertices.len() / VERTEX_FLOATS;
         assert!(
             vertex_count < mesh.indices.len(),
             "smooth meshes should share vertices across faces"
@@ -545,7 +713,7 @@ mod tests {
             let mut normals = [Vec3::ZERO; 3];
             let mut positions = [Vec3::ZERO; 3];
             for (k, index) in tri.iter().enumerate() {
-                let o = *index as usize * 9;
+                let o = *index as usize * VERTEX_FLOATS;
                 positions[k] =
                     Vec3::new(mesh.vertices[o], mesh.vertices[o + 1], mesh.vertices[o + 2]);
                 normals[k] = Vec3::new(
@@ -569,5 +737,32 @@ mod tests {
             }
         }
         assert!(varied, "foliage normals should change across a face");
+        let mut colors = Vec::new();
+        let mut displaced = false;
+        for index in 0..vertex_count {
+            let o = index * VERTEX_FLOATS;
+            assert!(mesh.vertices[o + 9] == 0.0, "leaves are not shiny");
+            assert!(mesh.vertices[o + 10] > 0.2, "leaves wrap the diffuse");
+            colors.push((
+                mesh.vertices[o + 6],
+                mesh.vertices[o + 7],
+                mesh.vertices[o + 8],
+            ));
+            let position = Vec3::new(mesh.vertices[o], mesh.vertices[o + 1], mesh.vertices[o + 2]);
+            if index < vertex_count / 2 {
+                let radial = position - center;
+                let on_shell = Vec3::new(radial.x / 1.2, radial.y / 0.8, radial.z / 1.0).length();
+                if (on_shell - 1.0).abs() > 0.02 {
+                    displaced = true;
+                }
+            }
+        }
+        let darkest = colors.iter().map(|c| c.1).fold(f32::MAX, f32::min);
+        let lightest = colors.iter().map(|c| c.1).fold(0.0_f32, f32::max);
+        assert!(
+            lightest > darkest + 0.05,
+            "foliage should be lighter on top than underneath"
+        );
+        assert!(displaced, "the crown should not be a perfect ellipsoid");
     }
 }

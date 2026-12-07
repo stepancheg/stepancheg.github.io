@@ -269,6 +269,7 @@ fn add_tracks(mesh: &mut MeshBuilder) {
             mesh.add_box(Vec3::new(x, 0.18, z), Vec3::new(0.18, 0.08, 1.85), sleeper);
             x += 0.78;
         }
+        mesh.specular = 0.045;
         for side in [-1.0_f32, 1.0] {
             mesh.add_box(
                 Vec3::new(mid_x, 0.25, z + side * HALF_GAUGE),
@@ -276,6 +277,7 @@ fn add_tracks(mesh: &mut MeshBuilder) {
                 rail,
             );
         }
+        mesh.specular = 0.0;
     }
 }
 
@@ -359,7 +361,7 @@ fn add_tree(mesh: &mut MeshBuilder, rng: &mut Rng, x: f32, z: f32) {
         let mut rad = rng.range(1.05, 1.45);
         for layer in 0..3 {
             let color = scale_color(foliage, 1.0 - layer as f32 * 0.08);
-            mesh.add_smooth_cone(
+            mesh.add_foliage_cone(
                 Vec3::new(x, y, z),
                 Vec3::new(x, y + rad * 1.15, z),
                 rad,
@@ -372,7 +374,7 @@ fn add_tree(mesh: &mut MeshBuilder, rng: &mut Rng, x: f32, z: f32) {
     } else {
         let foliage = scale_color([0.36, 0.62, 0.28], rng.range(0.82, 1.12));
         let crown = ground + height + 0.15;
-        mesh.add_smooth_ellipsoid(
+        mesh.add_foliage_ellipsoid(
             Vec3::new(x, crown + 0.55, z),
             Vec3::new(
                 rng.range(0.75, 1.05),
@@ -381,12 +383,12 @@ fn add_tree(mesh: &mut MeshBuilder, rng: &mut Rng, x: f32, z: f32) {
             ),
             foliage,
         );
-        mesh.add_smooth_ellipsoid(
+        mesh.add_foliage_ellipsoid(
             Vec3::new(x + 0.45, crown + 0.2, z + 0.1),
             Vec3::new(0.55, 0.48, 0.5),
             scale_color(foliage, 0.86),
         );
-        mesh.add_smooth_ellipsoid(
+        mesh.add_foliage_ellipsoid(
             Vec3::new(x - 0.35, crown + 0.28, z - 0.2),
             Vec3::new(0.48, 0.42, 0.46),
             scale_color(foliage, 1.08),
@@ -397,7 +399,7 @@ fn add_tree(mesh: &mut MeshBuilder, rng: &mut Rng, x: f32, z: f32) {
 fn add_bush(mesh: &mut MeshBuilder, rng: &mut Rng, x: f32, z: f32) {
     let y = terrain_height(x, z);
     let color = scale_color([0.34, 0.55, 0.26], rng.range(0.85, 1.1));
-    mesh.add_smooth_ellipsoid(
+    mesh.add_foliage_ellipsoid(
         Vec3::new(x, y + 0.28, z),
         Vec3::new(rng.range(0.28, 0.48), 0.26, rng.range(0.26, 0.42)),
         color,
@@ -434,15 +436,19 @@ const BRIDGE_X: f32 = -12.3;
 const LANDING_HALF_X: f32 = 1.15;
 const FLIGHT_STEPS: i32 = 9;
 const FLIGHT_RUN: f32 = 0.46;
-/// The starter's own section, beyond the station and out toward the fog.
-/// The next post after a starter is a full circuit away, so the departure
-/// block ends here instead of running all the way around.
+/// An outer signal whose next post is most of a circuit away protects only
+/// this far. A starter's section ends at the next outer post, which is closer.
 const BLOCK_CLEAR: f32 = 68.0;
-/// Station-end homes and the opposite road's starters used to stand just
-/// off the platform. They now sit this much further out, still as a pair.
-const END_SIGNAL_EXTRA: f32 = 10.0;
-const WEST_END_X: f32 = STATION_X0 - 1.5 - END_SIGNAL_EXTRA;
-const EAST_END_X: f32 = STATION_X1 + 1.8 + END_SIGNAL_EXTRA;
+/// The station-end pair stays where the home stood before it was shifted
+/// outward. The outer post beyond that pair, on both roads, is this much
+/// further from the station than that distant used to be.
+const OUTER_EXTRA: f32 = 10.0;
+const WEST_END_X: f32 = STATION_X0 - 1.5;
+const EAST_END_X: f32 = STATION_X1 + 1.8;
+/// Outer block posts, one position for both roads. The approach road reads
+/// it as the distant; the departure road reads it as the block beyond the starter.
+const WEST_OUTER_X: f32 = -32.0 - OUTER_EXTRA;
+const EAST_OUTER_X: f32 = 34.0 + OUTER_EXTRA;
 /// How far short of a red post a train stops.
 const SIGNAL_STAND_OFF: f32 = 3.2;
 
@@ -454,54 +460,33 @@ struct SignalPlace {
     track_z: f32,
 }
 
-/// Distant homes, then one pair at each station end. Each post stands on the
-/// left of its own road (British left-hand running), which is the outer side.
-/// At an end the arriving road's home and the departing road's starter share
-/// one along-track position, about 10 m beyond the old platform-end homes.
-/// Distants move out with them so they stay an approach block ahead.
+/// Each road has the same four posts: an outer signal on the approach, the
+/// home, the starter, and an outer signal beyond the starter. The two outer
+/// positions are shared, so both tracks carry a post there. Every post stands
+/// on the left of its own road and faces that road's trains.
 fn signal_places() -> Vec<SignalPlace> {
     let beside = 1.9;
     let mut places = Vec::new();
     let near_z = TRACK_Z[0] + beside;
-    // Road running toward +X. Left is +Z.
-    places.push(SignalPlace {
-        x: -32.0 - END_SIGNAL_EXTRA,
-        z: near_z,
-        face_x: -1.0,
-        track_z: TRACK_Z[0],
-    });
-    places.push(SignalPlace {
-        x: WEST_END_X,
-        z: near_z,
-        face_x: -1.0,
-        track_z: TRACK_Z[0],
-    });
-    places.push(SignalPlace {
-        x: EAST_END_X,
-        z: near_z,
-        face_x: -1.0,
-        track_z: TRACK_Z[0],
-    });
+    // Road running toward +X. Left is +Z. Order is the order trains meet them.
+    for x in [WEST_OUTER_X, WEST_END_X, EAST_END_X, EAST_OUTER_X] {
+        places.push(SignalPlace {
+            x,
+            z: near_z,
+            face_x: -1.0,
+            track_z: TRACK_Z[0],
+        });
+    }
     let far_z = TRACK_Z[1] - beside;
-    // Road running toward -X. Left is -Z.
-    places.push(SignalPlace {
-        x: 34.0 + END_SIGNAL_EXTRA,
-        z: far_z,
-        face_x: 1.0,
-        track_z: TRACK_Z[1],
-    });
-    places.push(SignalPlace {
-        x: EAST_END_X,
-        z: far_z,
-        face_x: 1.0,
-        track_z: TRACK_Z[1],
-    });
-    places.push(SignalPlace {
-        x: WEST_END_X,
-        z: far_z,
-        face_x: 1.0,
-        track_z: TRACK_Z[1],
-    });
+    // Road running toward -X. Left is -Z. Trains meet the east outer first.
+    for x in [EAST_OUTER_X, EAST_END_X, WEST_END_X, WEST_OUTER_X] {
+        places.push(SignalPlace {
+            x,
+            z: far_z,
+            face_x: 1.0,
+            track_z: TRACK_Z[1],
+        });
+    }
     places
 }
 
@@ -635,6 +620,7 @@ fn add_station(mesh: &mut MeshBuilder) {
         slate,
     );
     let col_z = inner_z - 0.55;
+    mesh.specular = 0.04;
     for col_x in [-4.4_f32, -1.8, 0.8, 3.4, 5.6] {
         mesh.add_cylinder(
             Vec3::new(col_x, platform_top, col_z),
@@ -671,16 +657,19 @@ fn add_station(mesh: &mut MeshBuilder) {
         16,
         iron,
     );
+    mesh.specular = 0.0;
     mesh.add_box(
         Vec3::new(lamp_x, platform_top + 2.28, lamp_z),
         Vec3::new(0.28, 0.22, 0.28),
         [0.95, 0.84, 0.45],
     );
+    mesh.specular = 0.04;
     mesh.add_box(
         Vec3::new(lamp_x, platform_top + 2.42, lamp_z),
         Vec3::new(0.36, 0.06, 0.36),
         iron,
     );
+    mesh.specular = 0.0;
     // Sitters look toward +Z, which is the rails on this side of the line.
     add_bench(
         mesh,
@@ -1077,6 +1066,8 @@ fn add_lattice_side(
     y1: f32,
     iron: [f32; 3],
 ) {
+    let saved = mesh.specular;
+    mesh.specular = 0.04;
     let posts = 8;
     for i in 0..=posts {
         let z = z0 + (z1 - z0) * (i as f32 / posts as f32);
@@ -1107,6 +1098,7 @@ fn add_lattice_side(
         0.03,
         iron,
     );
+    mesh.specular = saved;
 }
 
 fn add_railed_flight(
@@ -1163,9 +1155,12 @@ fn add_railed_flight(
 }
 
 fn add_beam(mesh: &mut MeshBuilder, a: Vec3, b: Vec3, half: f32, color: [f32; 3]) {
+    let saved = mesh.specular;
+    mesh.specular = 0.04;
     let axis = b - a;
     let len = axis.length();
     if len < 1e-4 {
+        mesh.specular = saved;
         return;
     }
     let dir = axis / len;
@@ -1189,6 +1184,7 @@ fn add_beam(mesh: &mut MeshBuilder, a: Vec3, b: Vec3, half: f32, color: [f32; 3]
     mesh.add_quad(c[2], c[6], c[7], c[3], color, mid);
     mesh.add_quad(c[1], c[5], c[6], c[2], color, mid);
     mesh.add_quad(c[4], c[0], c[3], c[7], color, mid);
+    mesh.specular = saved;
 }
 
 /// Nose and tail of a passenger consist, in the locomotive's forward direction.
@@ -1222,9 +1218,9 @@ pub struct BlockSignal {
     pub track_z: f32,
 }
 
-/// Where this signal's own section ends. A home clears at the next post (the
-/// starter, for the station home). A starter protects only the line beyond
-/// the station, out to the block limit.
+/// Where this signal's own section ends. The home clears at the starter, and
+/// the starter clears at the outer block signal beyond it. An outer signal
+/// whose next post is most of a lap away protects only `BLOCK_CLEAR`.
 fn section_end(x: f32, track_z: f32, direction: f32) -> f32 {
     let next = signal_places()
         .into_iter()
@@ -1428,11 +1424,9 @@ pub struct FreightState {
 
 pub fn initial_freight(road: usize) -> FreightState {
     let spec = &freight_specs()[road];
-    // Start well behind each passenger, outside the station.
-    // Near enough to the first red that the up freight is held while the
-    // passenger is still at the platform. The down freight starts further
-    // out and meets a later red on its own.
-    let x = if road == 0 { -46.0 } else { 96.0 };
+    // Both freights start short of an outer signal. The up one is held at
+    // the home during the opening dwell; the down one meets a later red.
+    let x = if road == 0 { -36.0 } else { -31.0 };
     FreightState {
         x,
         speed: spec.cruise,
@@ -2353,7 +2347,7 @@ fn add_street_tree(rng: &mut Rng, mesh: &mut MeshBuilder, x: f32, z: f32) {
         8,
         [0.42, 0.30, 0.18],
     );
-    mesh.add_smooth_ellipsoid(
+    mesh.add_foliage_ellipsoid(
         Vec3::new(x, h + 0.85, z),
         Vec3::new(
             rng.range(0.9, 1.25),
@@ -2365,6 +2359,7 @@ fn add_street_tree(rng: &mut Rng, mesh: &mut MeshBuilder, x: f32, z: f32) {
 }
 
 fn add_signals(mesh: &mut MeshBuilder) {
+    mesh.specular = 0.04;
     let post = [0.2, 0.21, 0.24];
     let head = [0.1, 0.11, 0.13];
     for signal in signal_places() {
@@ -2407,6 +2402,7 @@ fn build_passenger(palette: TrainPalette, road: usize, track_z: f32, direction: 
     let window = [0.72, 0.88, 0.92];
     let car_radius = 0.21;
     // Three carriages trailing behind the locomotive (local -X).
+    mesh.specular = 0.04;
     for i in 0..3 {
         let cx = -3.55 - i as f32 * 3.25;
         mesh.add_box(Vec3::new(cx, 0.58, 0.0), Vec3::new(2.7, 0.16, 0.98), dark);
@@ -2436,6 +2432,7 @@ fn build_passenger(palette: TrainPalette, road: usize, track_z: f32, direction: 
         }
         add_axles(&mut wheels, cx, 0.85, car_radius);
     }
+    mesh.specular = 0.0;
     finish_train(
         mesh,
         wheels,
@@ -2535,6 +2532,7 @@ fn finish_train(
 }
 
 fn add_locomotive(mesh: &mut MeshBuilder, wheels: &mut Vec<WheelSpec>, palette: &TrainPalette) {
+    mesh.specular = 0.04;
     let dark = [0.18, 0.17, 0.18];
     let window = [0.72, 0.88, 0.92];
     let loco_radius = 0.26;
@@ -2807,6 +2805,7 @@ fn add_axles(wheels: &mut Vec<WheelSpec>, cx: f32, spread: f32, radius: f32) {
 
 fn build_wheel() -> MeshBuilder {
     let mut mesh = MeshBuilder::new();
+    mesh.specular = 0.05;
     let tire = [0.14, 0.14, 0.15];
     let hub = [0.55, 0.56, 0.58];
     // Unit radius along Z; the renderer scales by the real wheel radius.
@@ -2923,7 +2922,7 @@ mod tests {
         let mesh = &world.ground;
         let tri = &mesh.indices[..3];
         let p = |index: u32| {
-            let o = index as usize * 9;
+            let o = index as usize * crate::geom::VERTEX_FLOATS;
             glam::Vec3::new(mesh.vertices[o], mesh.vertices[o + 1], mesh.vertices[o + 2])
         };
         let normal = (p(tri[1]) - p(tri[0])).cross(p(tri[2]) - p(tri[0]));
@@ -2976,67 +2975,73 @@ mod tests {
     }
 
     #[test]
-    fn station_ends_pair_a_home_with_a_starter_ten_metres_out() {
+    fn both_tracks_carry_a_signal_at_every_post() {
         let places = signal_places();
-        assert!(
-            (WEST_END_X - (STATION_X0 - 1.5) + END_SIGNAL_EXTRA).abs() < 1e-3,
-            "west pair should be 10 m beyond the old home"
-        );
-        assert!((EAST_END_X - (STATION_X1 + 1.8) - END_SIGNAL_EXTRA).abs() < 1e-3);
-        for end_x in [WEST_END_X, EAST_END_X] {
+        assert!((WEST_END_X - (STATION_X0 - 1.5)).abs() < 1e-3);
+        assert!((EAST_END_X - (STATION_X1 + 1.8)).abs() < 1e-3);
+        assert!((WEST_OUTER_X - (-32.0 - OUTER_EXTRA)).abs() < 1e-3);
+        assert!((EAST_OUTER_X - (34.0 + OUTER_EXTRA)).abs() < 1e-3);
+        for end_x in [WEST_OUTER_X, WEST_END_X, EAST_END_X, EAST_OUTER_X] {
             let pair: Vec<_> = places
                 .iter()
                 .filter(|signal| (signal.x - end_x).abs() < 0.05)
                 .collect();
             assert_eq!(pair.len(), 2, "one post per road at x={end_x}");
-            assert!(
-                (pair[0].track_z - pair[1].track_z).abs() > 2.0,
-                "the pair stands on opposite roads"
-            );
+            assert!((pair[0].track_z - pair[1].track_z).abs() > 2.0);
             assert!(pair[0].face_x * pair[1].face_x < 0.0);
             for signal in &pair {
-                // face_x points at approaching trains, so travel is the other way
-                // and the left-hand side is the outer side of that road.
                 let left = -signal.face_x * signal.track_z.signum();
                 assert!(
                     left > 0.0 && (signal.z - signal.track_z).abs() > 1.5,
                     "post at {end_x} should stand on the left of its own track"
                 );
-                assert!((signal.z - signal.track_z).signum() == signal.track_z.signum());
             }
         }
-        // No second starter left behind nearer the platform.
         for run in train_runs() {
             let on_road: Vec<_> = block_signals()
                 .into_iter()
                 .filter(|signal| signal.direction == run.direction)
                 .collect();
-            assert_eq!(on_road.len(), 3);
-            let starter_x = on_road
-                .iter()
-                .map(|signal| signal.signal_x)
-                .max_by(|a, b| {
-                    (a * run.direction)
-                        .partial_cmp(&(b * run.direction))
-                        .unwrap()
-                })
-                .unwrap();
+            assert_eq!(on_road.len(), 4, "distant, home, starter, and outer block");
             let platform_end = if run.direction > 0.0 {
                 STATION_X1
             } else {
                 STATION_X0
             };
+            let starter = on_road
+                .iter()
+                .filter(|signal| run.direction * (signal.signal_x - platform_end) > 0.5)
+                .min_by(|a, b| {
+                    let da = run.direction * (a.signal_x - platform_end);
+                    let db = run.direction * (b.signal_x - platform_end);
+                    da.partial_cmp(&db).unwrap()
+                })
+                .unwrap();
+            let outer = on_road
+                .iter()
+                .filter(|signal| run.direction * (signal.signal_x - starter.signal_x) > 0.5)
+                .min_by(|a, b| {
+                    let da = run.direction * (a.signal_x - starter.signal_x);
+                    let db = run.direction * (b.signal_x - starter.signal_x);
+                    da.partial_cmp(&db).unwrap()
+                })
+                .unwrap();
             assert!(
-                run.direction * (starter_x - platform_end) > 10.0,
-                "starter {starter_x} should be past the platform"
+                (starter.clear_x - outer.signal_x).abs() < 0.3,
+                "the starter should clear at the outer block signal"
             );
+            let home = on_road
+                .iter()
+                .find(|signal| (signal.clear_x - starter.signal_x).abs() < 0.3)
+                .unwrap();
+            assert!(run.direction * (starter.signal_x - home.signal_x) > 1.0);
             let between = on_road.iter().any(|signal| {
                 let along = run.direction * (signal.signal_x - platform_end);
-                along > 0.5 && (signal.signal_x - starter_x).abs() > 0.5
+                along > 0.5 && along < run.direction * (starter.signal_x - platform_end) - 0.5
             });
             assert!(
                 !between,
-                "the starter is the only post beyond the departure end"
+                "nothing sits between the platform end and the starter"
             );
         }
     }
@@ -3097,7 +3102,8 @@ mod tests {
         let rear = x - TRAIN_TAIL;
         let starter = block_signals()
             .into_iter()
-            .find(|s| s.direction > 0.0 && s.signal_x > STATION_X1)
+            .filter(|s| s.direction > 0.0 && s.signal_x > STATION_X1)
+            .min_by(|a, b| a.signal_x.partial_cmp(&b.signal_x).unwrap())
             .unwrap();
         let home = block_signals()
             .into_iter()
@@ -3163,13 +3169,21 @@ mod tests {
         let platform = (STATION_X0 + STATION_X1) * 0.5;
         for run in train_runs() {
             let profile = run_profile(&run);
+            let platform_end = if run.direction > 0.0 {
+                STATION_X1
+            } else {
+                STATION_X0
+            };
             let starter = block_signals()
                 .into_iter()
-                .filter(|signal| signal.direction == run.direction)
-                .max_by(|a, b| {
-                    (a.signal_x * run.direction)
-                        .partial_cmp(&(b.signal_x * run.direction))
-                        .unwrap()
+                .filter(|signal| {
+                    signal.direction == run.direction
+                        && run.direction * (signal.signal_x - platform_end) > 0.5
+                })
+                .min_by(|a, b| {
+                    let da = run.direction * (a.signal_x - platform_end);
+                    let db = run.direction * (b.signal_x - platform_end);
+                    da.partial_cmp(&db).unwrap()
                 })
                 .unwrap();
             for lap in 0..4 {
@@ -3201,13 +3215,21 @@ mod tests {
     fn home_clears_the_moment_the_rear_passes_the_starter() {
         for run in &train_runs() {
             let signals = block_signals();
+            let platform_end = if run.direction > 0.0 {
+                STATION_X1
+            } else {
+                STATION_X0
+            };
             let starter = signals
                 .iter()
-                .filter(|signal| signal.direction == run.direction)
-                .max_by(|a, b| {
-                    (a.signal_x * run.direction)
-                        .partial_cmp(&(b.signal_x * run.direction))
-                        .unwrap()
+                .filter(|signal| {
+                    signal.direction == run.direction
+                        && run.direction * (signal.signal_x - platform_end) > 0.5
+                })
+                .min_by(|a, b| {
+                    let da = run.direction * (a.signal_x - platform_end);
+                    let db = run.direction * (b.signal_x - platform_end);
+                    da.partial_cmp(&db).unwrap()
                 })
                 .unwrap();
             let home = signals

@@ -18,6 +18,7 @@ layout(location = 0) in vec3 a_pos;
 layout(location = 1) in vec3 a_normal;
 layout(location = 2) in vec3 a_color;
 layout(location = 3) in vec2 a_uv;
+layout(location = 4) in vec2 a_material;
 
 uniform mat4 u_mvp;
 uniform mat4 u_model;
@@ -29,6 +30,7 @@ out vec3 v_color;
 out vec3 v_world;
 out vec4 v_shadow_clip;
 out vec2 v_uv;
+out vec2 v_material;
 
 void main() {
     vec4 world = u_model * vec4(a_pos, 1.0);
@@ -36,6 +38,7 @@ void main() {
     v_normal = u_normal_mat * a_normal;
     v_color = a_color;
     v_uv = a_uv;
+    v_material = a_material;
     v_shadow_clip = u_light_vp * world;
     gl_Position = u_mvp * vec4(a_pos, 1.0);
 }
@@ -50,6 +53,7 @@ in vec3 v_color;
 in vec3 v_world;
 in vec4 v_shadow_clip;
 in vec2 v_uv;
+in vec2 v_material;
 
 uniform sampler2DShadow u_shadow;
 uniform sampler2D u_albedo;
@@ -101,7 +105,8 @@ void main() {
         if (u_mode < 0.5) {
             vec3 n = normalize(v_normal);
             vec3 l = normalize(u_light_dir);
-            float ndotl = max(dot(n, l), 0.0);
+            float wrap = clamp(v_material.y, 0.0, 0.85);
+            float ndotl = clamp((dot(n, l) + wrap) / (1.0 + wrap), 0.0, 1.0);
             float hemi = clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
             vec3 ambient = mix(vec3(0.30, 0.28, 0.20), vec3(0.40, 0.48, 0.52), hemi);
             float vis = shadow_visibility(v_shadow_clip);
@@ -112,8 +117,9 @@ void main() {
             }
             color = base * (ambient + sun);
             vec3 view = normalize(u_camera - v_world);
-            float spec = pow(max(dot(n, normalize(l + view)), 0.0), 56.0) * vis;
-            color += spec * 0.08 * vec3(1.0, 0.98, 0.94);
+            float gloss = max(v_material.x, 0.0);
+            float spec = pow(max(dot(n, normalize(l + view)), 0.0), 22.0) * gloss * vis;
+            color += spec * vec3(1.0, 0.98, 0.94);
         } else {
             color = albedo;
         }
@@ -294,13 +300,15 @@ impl Renderer {
         indices.copy_from(&mesh.indices);
         gl.buffer_data_with_array_buffer_view(Gl::ELEMENT_ARRAY_BUFFER, &indices, Gl::STATIC_DRAW);
 
-        let stride = 9 * 4;
+        let stride = 11 * 4;
         gl.enable_vertex_attrib_array(0);
         gl.vertex_attrib_pointer_with_i32(0, 3, Gl::FLOAT, false, stride, 0);
         gl.enable_vertex_attrib_array(1);
         gl.vertex_attrib_pointer_with_i32(1, 3, Gl::FLOAT, false, stride, 12);
         gl.enable_vertex_attrib_array(2);
         gl.vertex_attrib_pointer_with_i32(2, 3, Gl::FLOAT, false, stride, 24);
+        gl.enable_vertex_attrib_array(4);
+        gl.vertex_attrib_pointer_with_i32(4, 2, Gl::FLOAT, false, stride, 36);
         gl.bind_vertex_array(None);
 
         // Keep the buffers alive via the VAO; also stash them on the JS objects
