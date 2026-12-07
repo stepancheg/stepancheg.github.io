@@ -1,4 +1,6 @@
 //! Countryside layout: rolling ground, trees, a station, two tracks, and trains.
+//! Each road carries a passenger train that calls at the halt and a longer
+//! freight that runs through, waiting at a red block signal when it must.
 
 use glam::Vec3;
 
@@ -27,6 +29,13 @@ pub struct TrainAsset {
     pub mesh: MeshData,
     pub wheels: Vec<WheelSpec>,
     pub chimney: Vec3,
+    pub track_z: f32,
+    pub direction: f32,
+    /// Which road, matching `train_runs` / `freight_specs`.
+    pub road: usize,
+    pub service: Service,
+    pub nose: f32,
+    pub tail: f32,
 }
 
 pub struct World {
@@ -35,7 +44,7 @@ pub struct World {
     pub cloud: MeshData,
     pub wheel: MeshData,
     pub puff: MeshData,
-    pub trains: [TrainAsset; 2],
+    pub trains: [TrainAsset; 4],
 }
 
 pub fn build_world() -> World {
@@ -49,7 +58,7 @@ pub fn build_world() -> World {
 
     let wheel = build_wheel();
     let mut puff = MeshBuilder::new();
-    puff.add_sphere(Vec3::ZERO, 1.0, [0.78, 0.80, 0.82]);
+    puff.add_smooth_ellipsoid(Vec3::ZERO, Vec3::ONE, [0.82, 0.84, 0.86]);
     let mut cloud = MeshBuilder::new();
     let white = [0.98, 0.98, 0.99];
     let shade = [0.90, 0.93, 0.96];
@@ -71,22 +80,58 @@ pub fn build_world() -> World {
     );
 
     let trains = [
-        build_train(TrainPalette {
-            boiler: [0.76, 0.22, 0.20],
-            cabin: [0.82, 0.28, 0.22],
-            roof: [0.45, 0.16, 0.14],
-            car: [0.95, 0.92, 0.84],
-            car_roof: [0.55, 0.24, 0.20],
-            accent: [0.93, 0.78, 0.28],
-        }),
-        build_train(TrainPalette {
-            boiler: [0.22, 0.38, 0.58],
-            cabin: [0.18, 0.32, 0.50],
-            roof: [0.12, 0.20, 0.32],
-            car: [0.90, 0.78, 0.52],
-            car_roof: [0.24, 0.36, 0.48],
-            accent: [0.93, 0.93, 0.90],
-        }),
+        build_passenger(
+            TrainPalette {
+                boiler: [0.76, 0.22, 0.20],
+                cabin: [0.82, 0.28, 0.22],
+                roof: [0.45, 0.16, 0.14],
+                car: [0.95, 0.92, 0.84],
+                car_roof: [0.55, 0.24, 0.20],
+                accent: [0.93, 0.78, 0.28],
+            },
+            0,
+            TRACK_Z[0],
+            1.0,
+        ),
+        build_passenger(
+            TrainPalette {
+                boiler: [0.22, 0.38, 0.58],
+                cabin: [0.18, 0.32, 0.50],
+                roof: [0.12, 0.20, 0.32],
+                car: [0.90, 0.78, 0.52],
+                car_roof: [0.24, 0.36, 0.48],
+                accent: [0.93, 0.93, 0.90],
+            },
+            1,
+            TRACK_Z[1],
+            -1.0,
+        ),
+        build_freight(
+            TrainPalette {
+                boiler: [0.18, 0.32, 0.22],
+                cabin: [0.14, 0.26, 0.18],
+                roof: [0.10, 0.12, 0.11],
+                car: [0.0, 0.0, 0.0],
+                car_roof: [0.0, 0.0, 0.0],
+                accent: [0.86, 0.72, 0.28],
+            },
+            0,
+            TRACK_Z[0],
+            1.0,
+        ),
+        build_freight(
+            TrainPalette {
+                boiler: [0.16, 0.16, 0.17],
+                cabin: [0.22, 0.12, 0.12],
+                roof: [0.08, 0.08, 0.09],
+                car: [0.0, 0.0, 0.0],
+                car_roof: [0.0, 0.0, 0.0],
+                accent: [0.72, 0.18, 0.14],
+            },
+            1,
+            TRACK_Z[1],
+            -1.0,
+        ),
     ];
 
     World {
@@ -1004,7 +1049,9 @@ fn add_railed_flight(
     let dir = direction.normalize();
     let side = dir.cross(Vec3::Y).normalize();
     let half = width * 0.5;
-    for step in 0..steps {
+    // Step 0 sits on the platform deck and flickers against it. The flight
+    // still starts there for the railings; only the coplanar tread is omitted.
+    for step in 1..steps {
         let top = start.y + step as f32 * rise;
         let at = start + dir * (step as f32 * run);
         mesh.add_box(
@@ -1070,9 +1117,27 @@ fn add_beam(mesh: &mut MeshBuilder, a: Vec3, b: Vec3, half: f32, color: [f32; 3]
     mesh.add_quad(c[4], c[0], c[3], c[7], color, mid);
 }
 
-/// Nose and tail of a consist, in the locomotive's forward direction.
+/// Nose and tail of a passenger consist, in the locomotive's forward direction.
 pub const TRAIN_NOSE: f32 = 2.2;
 pub const TRAIN_TAIL: f32 = 11.6;
+/// Freight rakes are a locomotive plus six wagons, brake van at the rear.
+pub const FREIGHT_TAIL: f32 = 24.7;
+/// Local position of the chimney lip. Smoke is spawned just above it.
+pub const LOCO_CHIMNEY: Vec3 = Vec3::new(1.15, 1.72, 0.0);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Service {
+    Passenger,
+    Freight,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Effort {
+    Idle,
+    Accelerating,
+    Cruising,
+    Braking,
+}
 
 pub struct BlockSignal {
     pub lamp: Vec3,
@@ -1166,32 +1231,462 @@ pub fn distance_travelled(run: &TrainRun, time: f32) -> f32 {
     laps * LOOP_SPAN + forward_from_stop(run, &profile, into)
 }
 
-pub fn train_origin_x(run: &TrainRun, time: f32) -> f32 {
-    let profile = run_profile(run);
-    let into = (time + run.phase).rem_euclid(profile.period);
-    let delta = forward_from_stop(run, &profile, into);
-    wrap_centered(run.stop_x + run.direction * delta)
+pub struct TrainMotion {
+    pub x: f32,
+    pub speed: f32,
+    pub effort: Effort,
 }
 
-fn forward_from_stop(run: &TrainRun, profile: &RunProfile, mut t: f32) -> f32 {
+pub fn passenger_motion(run: &TrainRun, time: f32) -> TrainMotion {
+    let profile = run_profile(run);
+    let into = (time + run.phase).rem_euclid(profile.period);
+    let (delta, speed, effort) = sample_leg(run, &profile, into);
+    TrainMotion {
+        x: wrap_centered(run.stop_x + run.direction * delta),
+        speed,
+        effort,
+    }
+}
+
+pub fn train_origin_x(run: &TrainRun, time: f32) -> f32 {
+    passenger_motion(run, time).x
+}
+
+fn forward_from_stop(run: &TrainRun, profile: &RunProfile, t: f32) -> f32 {
+    sample_leg(run, profile, t).0
+}
+
+fn sample_leg(run: &TrainRun, profile: &RunProfile, mut t: f32) -> (f32, f32, Effort) {
     if t < run.dwell {
-        return 0.0;
+        return (0.0, 0.0, Effort::Idle);
     }
     t -= run.dwell;
     if t < profile.accel_time {
         let tau = t / profile.accel_time;
-        return run.accel * (tau - (std::f32::consts::PI * tau).sin() / std::f32::consts::PI);
+        let dist = run.accel * (tau - (std::f32::consts::PI * tau).sin() / std::f32::consts::PI);
+        let speed = run.cruise * (1.0 - (std::f32::consts::PI * tau).cos()) * 0.5;
+        return (dist, speed, Effort::Accelerating);
     }
     t -= profile.accel_time;
     let cruise_dist = LOOP_SPAN - run.brake - run.accel;
     if t < profile.cruise_time {
-        return run.accel + run.cruise * t;
+        return (run.accel + run.cruise * t, run.cruise, Effort::Cruising);
     }
     t -= profile.cruise_time;
     let tau = (t / profile.brake_time).clamp(0.0, 1.0);
-    run.accel
+    let dist = run.accel
         + cruise_dist
-        + run.brake * (tau + (std::f32::consts::PI * tau).sin() / std::f32::consts::PI)
+        + run.brake * (tau + (std::f32::consts::PI * tau).sin() / std::f32::consts::PI);
+    let speed = run.cruise * (1.0 + (std::f32::consts::PI * tau).cos()) * 0.5;
+    (dist, speed, Effort::Braking)
+}
+
+/// Freight cruise sits between the passenger's average speed and its cruise
+/// speed, and the two roads use different values so the timings stay irregular.
+pub struct FreightSpec {
+    pub direction: f32,
+    pub track_z: f32,
+    pub cruise: f32,
+    pub accel: f32,
+    pub nose: f32,
+    pub tail: f32,
+}
+
+pub fn freight_specs() -> [FreightSpec; 2] {
+    [
+        FreightSpec {
+            direction: 1.0,
+            track_z: TRACK_Z[0],
+            cruise: 6.15,
+            accel: 1.7,
+            nose: TRAIN_NOSE,
+            tail: FREIGHT_TAIL,
+        },
+        FreightSpec {
+            direction: -1.0,
+            track_z: TRACK_Z[1],
+            cruise: 8.35,
+            accel: 1.55,
+            nose: TRAIN_NOSE,
+            tail: FREIGHT_TAIL,
+        },
+    ]
+}
+
+#[derive(Clone, Copy)]
+pub struct FreightState {
+    pub x: f32,
+    pub speed: f32,
+    pub travelled: f32,
+    pub effort: Effort,
+}
+
+pub fn initial_freight(road: usize) -> FreightState {
+    let spec = &freight_specs()[road];
+    // Start well behind each passenger, outside the station.
+    // Near enough to the first red that the up freight is held while the
+    // passenger is still at the platform. The down freight starts further
+    // out and meets a later red on its own.
+    let x = if road == 0 { -52.0 } else { 96.0 };
+    FreightState {
+        x,
+        speed: spec.cruise,
+        travelled: 0.0,
+        effort: Effort::Cruising,
+    }
+}
+
+/// How far `to` lies ahead of `from` in the direction of travel, in `[0, LOOP_SPAN)`.
+fn forward_delta(from: f32, to: f32, direction: f32) -> f32 {
+    (direction * (to - from)).rem_euclid(LOOP_SPAN)
+}
+
+fn step_freight(
+    state: &mut FreightState,
+    spec: &FreightSpec,
+    passenger: &TrainRun,
+    time: f32,
+    dt: f32,
+) {
+    let motion = passenger_motion(passenger, time);
+    let p_front = motion.x + spec.direction * TRAIN_NOSE;
+    let p_rear = motion.x - spec.direction * TRAIN_TAIL;
+    let front = state.x + spec.direction * spec.nose;
+
+    // Nearest place the front must not pass: a red signal's stand-off, or a
+    // gap behind the passenger when that train is ahead on this road.
+    let mut stop_dist: Option<f32> = None;
+    let mut consider = |dist: f32| {
+        if dist >= 0.0 && dist < 180.0 {
+            stop_dist = Some(stop_dist.map(|have| have.min(dist)).unwrap_or(dist));
+        }
+    };
+    const STAND_OFF: f32 = 3.2;
+    const FOLLOW_GAP: f32 = 8.0;
+    for signal in block_signals() {
+        if (signal.track_z - spec.track_z).abs() > 0.2 || signal.direction * spec.direction < 0.0 {
+            continue;
+        }
+        let occupied = block_occupied(
+            p_front,
+            p_rear,
+            signal.signal_x,
+            signal.clear_x,
+            signal.direction,
+        );
+        if !occupied {
+            continue;
+        }
+        let stand_x = signal.signal_x - spec.direction * STAND_OFF;
+        consider(forward_delta(front, stand_x, spec.direction));
+    }
+    let rear_limit = p_rear - spec.direction * FOLLOW_GAP;
+    consider(forward_delta(front, rear_limit, spec.direction));
+
+    let comfortable = 1.15_f32;
+    let before = state.speed;
+    if let Some(dist) = stop_dist {
+        let safe = (2.0 * comfortable * dist.max(0.0)).sqrt();
+        if dist < 0.08 || state.speed > safe + 0.05 {
+            let needed = state.speed * state.speed / (2.0 * dist.max(0.2));
+            let decel = needed.clamp(comfortable, 3.4);
+            state.speed = (state.speed - decel * dt).max(0.0);
+        } else if state.speed < spec.cruise.min(safe) {
+            state.speed = (state.speed + spec.accel * dt).min(spec.cruise.min(safe));
+        }
+        let travel = state.speed * dt;
+        if travel >= dist {
+            state.x = wrap_centered(state.x + spec.direction * dist.max(0.0));
+            state.travelled += dist.max(0.0);
+            state.speed = 0.0;
+            state.effort = Effort::Idle;
+            keep_apart(state, spec, motion.x);
+            return;
+        }
+    } else if state.speed < spec.cruise {
+        state.speed = (state.speed + spec.accel * dt).min(spec.cruise);
+    }
+    let travel = state.speed * dt;
+    state.x = wrap_centered(state.x + spec.direction * travel);
+    state.travelled += travel;
+    keep_apart(state, spec, motion.x);
+    state.effort = if state.speed < 0.22 {
+        Effort::Idle
+    } else if state.speed < before - 0.02 {
+        Effort::Braking
+    } else if state.speed < spec.cruise - 0.35 {
+        Effort::Accelerating
+    } else {
+        Effort::Cruising
+    };
+}
+
+/// Last-resort shove so a discrete step cannot leave the freight inside the
+/// passenger's rake. The signal stop is what normally keeps them apart.
+fn keep_apart(state: &mut FreightState, spec: &FreightSpec, passenger_x: f32) {
+    let passenger = consist_span(passenger_x, spec.direction, TRAIN_NOSE, TRAIN_TAIL);
+    for _ in 0..6 {
+        let freight = consist_span(state.x, spec.direction, spec.nose, spec.tail);
+        if !spans_overlap(passenger, freight, 0.0) {
+            return;
+        }
+        state.x = wrap_centered(state.x - spec.direction * 0.75);
+        state.speed = 0.0;
+        state.effort = Effort::Idle;
+    }
+}
+
+/// World position just above the chimney cap. Independent of any model matrix
+/// so a puff spawned here can stay behind when the train moves on.
+pub fn chimney_world(x: f32, track_z: f32, direction: f32) -> Vec3 {
+    let along = if direction >= 0.0 {
+        LOCO_CHIMNEY.x
+    } else {
+        -LOCO_CHIMNEY.x
+    };
+    Vec3::new(x + along, LOCO_CHIMNEY.y + 0.18, track_z)
+}
+
+fn emission_rate(speed: f32, effort: Effort) -> f32 {
+    match effort {
+        Effort::Idle => 0.55,
+        Effort::Accelerating => 2.05 + speed * 0.18,
+        Effort::Cruising => 0.65 + speed * 0.22,
+        Effort::Braking => 0.32 + speed * 0.08,
+    }
+}
+
+fn puff_vigor(effort: Effort) -> f32 {
+    match effort {
+        Effort::Idle => 0.22,
+        Effort::Accelerating => 1.0,
+        Effort::Cruising => 0.62,
+        Effort::Braking => 0.38,
+    }
+}
+
+struct Puff {
+    position: Vec3,
+    velocity: Vec3,
+    age: f32,
+    life: f32,
+    vigor: f32,
+    alive: bool,
+}
+
+struct Emitter {
+    acc: f32,
+    cursor: usize,
+}
+
+const PUFF_SLOTS: usize = 28;
+
+struct Smoke {
+    puffs: Vec<Puff>,
+    emitters: Vec<Emitter>,
+    seed: u32,
+}
+
+impl Smoke {
+    fn new(trains: usize) -> Self {
+        let mut puffs = Vec::with_capacity(trains * PUFF_SLOTS);
+        for _ in 0..trains * PUFF_SLOTS {
+            puffs.push(Puff {
+                position: Vec3::ZERO,
+                velocity: Vec3::ZERO,
+                age: 0.0,
+                life: 1.0,
+                vigor: 0.0,
+                alive: false,
+            });
+        }
+        Self {
+            puffs,
+            emitters: (0..trains)
+                .map(|_| Emitter {
+                    acc: 0.0,
+                    cursor: 0,
+                })
+                .collect(),
+            seed: 1,
+        }
+    }
+
+    fn step(&mut self, dt: f32, sources: &[SmokeSource]) {
+        for puff in &mut self.puffs {
+            if !puff.alive {
+                continue;
+            }
+            puff.age += dt;
+            puff.position += puff.velocity * dt;
+            if puff.age >= puff.life {
+                puff.alive = false;
+            }
+        }
+        for (index, source) in sources.iter().enumerate() {
+            let emitter = &mut self.emitters[index];
+            emitter.acc += emission_rate(source.speed, source.effort) * dt;
+            while emitter.acc >= 1.0 {
+                emitter.acc -= 1.0;
+                self.seed = self.seed.wrapping_add(1);
+                let vigor = puff_vigor(source.effort);
+                let slot = index * PUFF_SLOTS + emitter.cursor;
+                emitter.cursor = (emitter.cursor + 1) % PUFF_SLOTS;
+                let h1 = puff_hash(self.seed);
+                let h2 = puff_hash(self.seed.wrapping_add(19));
+                let life = 4.0 + vigor * 1.6;
+                let rise = 0.72 + vigor * 0.38 + (h1 - 0.5) * 0.1;
+                self.puffs[slot] = Puff {
+                    position: source.chimney,
+                    velocity: Vec3::new(0.18 + (h2 - 0.5) * 0.1, rise, (h1 - 0.5) * 0.12),
+                    age: 0.0,
+                    life,
+                    vigor,
+                    alive: true,
+                };
+            }
+        }
+    }
+}
+
+fn puff_hash(n: u32) -> f32 {
+    let mut x = n.wrapping_mul(747796405).wrapping_add(2_891_336_453);
+    x = (x >> 16) ^ x;
+    x = x.wrapping_mul(1_274_126_177);
+    (x & 0x00ff_ffff) as f32 / 16_777_215.0
+}
+
+struct SmokeSource {
+    chimney: Vec3,
+    speed: f32,
+    effort: Effort,
+}
+
+/// Passengers follow their timetable. Freights integrate, because a red
+/// signal has to be able to hold them. Smoke remembers where each puff was
+/// born, in world space.
+pub struct Traffic {
+    freight: [FreightState; 2],
+    smoke: Smoke,
+    time: f32,
+}
+
+impl Traffic {
+    pub fn new() -> Self {
+        Self {
+            freight: [initial_freight(0), initial_freight(1)],
+            smoke: Smoke::new(4),
+            time: 0.0,
+        }
+    }
+
+    pub fn time(&self) -> f32 {
+        self.time
+    }
+
+    pub fn advance_to(&mut self, target: f32) {
+        if target + 1e-4 < self.time {
+            let fresh = Traffic::new();
+            self.freight = fresh.freight;
+            self.smoke = fresh.smoke;
+            self.time = 0.0;
+        }
+        while self.time + 1e-4 < target {
+            let dt = (target - self.time).min(0.05);
+            self.step(dt);
+        }
+    }
+
+    fn step(&mut self, dt: f32) {
+        let t1 = self.time + dt;
+        let runs = train_runs();
+        for road in 0..2 {
+            step_freight(
+                &mut self.freight[road],
+                &freight_specs()[road],
+                &runs[road],
+                t1,
+                dt,
+            );
+        }
+        let sources = self.sources_at(t1);
+        self.smoke.step(dt, &sources);
+        self.time = t1;
+    }
+
+    fn sources_at(&self, time: f32) -> [SmokeSource; 4] {
+        let runs = train_runs();
+        let specs = freight_specs();
+        let mut sources = [
+            SmokeSource {
+                chimney: Vec3::ZERO,
+                speed: 0.0,
+                effort: Effort::Idle,
+            },
+            SmokeSource {
+                chimney: Vec3::ZERO,
+                speed: 0.0,
+                effort: Effort::Idle,
+            },
+            SmokeSource {
+                chimney: Vec3::ZERO,
+                speed: 0.0,
+                effort: Effort::Idle,
+            },
+            SmokeSource {
+                chimney: Vec3::ZERO,
+                speed: 0.0,
+                effort: Effort::Idle,
+            },
+        ];
+        for road in 0..2 {
+            let motion = passenger_motion(&runs[road], time);
+            sources[road] = SmokeSource {
+                chimney: chimney_world(motion.x, runs[road].track_z, runs[road].direction),
+                speed: motion.speed,
+                effort: motion.effort,
+            };
+            let freight = self.freight[road];
+            sources[2 + road] = SmokeSource {
+                chimney: chimney_world(freight.x, specs[road].track_z, specs[road].direction),
+                speed: freight.speed,
+                effort: freight.effort,
+            };
+        }
+        sources
+    }
+
+    pub fn origin(&self, road: usize, service: Service) -> f32 {
+        match service {
+            Service::Passenger => train_origin_x(&train_runs()[road], self.time),
+            Service::Freight => self.freight[road].x,
+        }
+    }
+
+    pub fn freight_travelled(&self, road: usize) -> f32 {
+        self.freight[road].travelled
+    }
+
+    pub fn smoke_puffs(&self) -> Vec<SmokePuff> {
+        self.smoke
+            .puffs
+            .iter()
+            .filter(|puff| puff.alive)
+            .map(|puff| SmokePuff {
+                position: puff.position,
+                age: puff.age,
+                life: puff.life,
+                vigor: puff.vigor,
+            })
+            .collect()
+    }
+}
+
+pub struct SmokePuff {
+    pub position: Vec3,
+    pub age: f32,
+    pub life: f32,
+    pub vigor: f32,
 }
 
 fn wrap_centered(x: f32) -> f32 {
@@ -1244,12 +1739,111 @@ struct TrainPalette {
     accent: [f32; 3],
 }
 
-fn build_train(palette: TrainPalette) -> TrainAsset {
+fn build_passenger(palette: TrainPalette, road: usize, track_z: f32, direction: f32) -> TrainAsset {
     let mut mesh = MeshBuilder::new();
+    let mut wheels = Vec::new();
+    add_locomotive(&mut mesh, &mut wheels, &palette);
+    let dark = [0.18, 0.17, 0.18];
+    let window = [0.72, 0.88, 0.92];
+    let car_radius = 0.21;
+    // Three carriages trailing behind the locomotive (local -X).
+    for i in 0..3 {
+        let cx = -3.55 - i as f32 * 3.25;
+        mesh.add_box(Vec3::new(cx, 0.58, 0.0), Vec3::new(2.7, 0.16, 0.98), dark);
+        mesh.add_box(
+            Vec3::new(cx, 1.05, 0.0),
+            Vec3::new(2.65, 0.92, 0.86),
+            palette.car,
+        );
+        mesh.add_box(
+            Vec3::new(cx, 1.56, 0.0),
+            Vec3::new(2.8, 0.12, 0.98),
+            palette.car_roof,
+        );
+        mesh.add_box(
+            Vec3::new(cx, 0.78, 0.0),
+            Vec3::new(2.66, 0.10, 0.90),
+            palette.accent,
+        );
+        for &dx in &[-0.65_f32, 0.55] {
+            for &side in &[-1.0_f32, 1.0] {
+                mesh.add_box(
+                    Vec3::new(cx + dx, 1.12, side * 0.45),
+                    Vec3::new(0.46, 0.36, 0.05),
+                    window,
+                );
+            }
+        }
+        add_axles(&mut wheels, cx, 0.85, car_radius);
+    }
+    finish_train(
+        mesh,
+        wheels,
+        road,
+        track_z,
+        direction,
+        Service::Passenger,
+        TRAIN_TAIL,
+    )
+}
+
+fn build_freight(palette: TrainPalette, road: usize, track_z: f32, direction: f32) -> TrainAsset {
+    let mut mesh = MeshBuilder::new();
+    let mut wheels = Vec::new();
+    add_locomotive(&mut mesh, &mut wheels, &palette);
+    // Longer than the passenger rake: coal, a box van, more coal, a tank,
+    // another box van, and a brake van at the very back.
+    let pitch = 3.68;
+    let first = -4.15;
+    let kinds = [
+        Wagon::Coal,
+        Wagon::Box([0.55, 0.27, 0.18]),
+        Wagon::Coal,
+        Wagon::Tank,
+        Wagon::Box([0.36, 0.42, 0.34]),
+        Wagon::Brake,
+    ];
+    for (i, kind) in kinds.iter().enumerate() {
+        let cx = first - i as f32 * pitch;
+        add_wagon(&mut mesh, &mut wheels, cx, *kind);
+    }
+    finish_train(
+        mesh,
+        wheels,
+        road,
+        track_z,
+        direction,
+        Service::Freight,
+        FREIGHT_TAIL,
+    )
+}
+
+fn finish_train(
+    mesh: MeshBuilder,
+    wheels: Vec<WheelSpec>,
+    road: usize,
+    track_z: f32,
+    direction: f32,
+    service: Service,
+    tail: f32,
+) -> TrainAsset {
+    TrainAsset {
+        mesh: mesh.finish(),
+        wheels,
+        chimney: LOCO_CHIMNEY,
+        track_z,
+        direction,
+        road,
+        service,
+        nose: TRAIN_NOSE,
+        tail,
+    }
+}
+
+fn add_locomotive(mesh: &mut MeshBuilder, wheels: &mut Vec<WheelSpec>, palette: &TrainPalette) {
     let dark = [0.18, 0.17, 0.18];
     let window = [0.72, 0.88, 0.92];
     let loco_radius = 0.26;
-    let car_radius = 0.21;
 
     // Chassis and boiler. The model origin is on the ground under the locomotive.
     mesh.add_box(Vec3::new(0.15, 0.62, 0.0), Vec3::new(3.5, 0.22, 1.02), dark);
@@ -1292,7 +1886,7 @@ fn build_train(palette: TrainPalette) -> TrainAsset {
     );
     mesh.add_box(Vec3::new(1.15, 0.50, 0.0), Vec3::new(0.7, 0.16, 0.7), dark);
 
-    let chimney = Vec3::new(1.15, 1.72, 0.0);
+    let chimney = LOCO_CHIMNEY;
     mesh.add_cylinder(
         Vec3::new(chimney.x, 1.28, 0.0),
         chimney,
@@ -1340,7 +1934,6 @@ fn build_train(palette: TrainPalette) -> TrainAsset {
         palette.accent,
     );
 
-    let mut wheels = Vec::new();
     for &x in &[1.25_f32, 0.25, -1.05] {
         for &side in &[-1.0_f32, 1.0] {
             wheels.push(WheelSpec {
@@ -1349,49 +1942,172 @@ fn build_train(palette: TrainPalette) -> TrainAsset {
             });
         }
     }
+}
 
-    // Three carriages trailing behind the locomotive (local -X).
-    for i in 0..3 {
-        let cx = -3.55 - i as f32 * 3.25;
-        mesh.add_box(Vec3::new(cx, 0.58, 0.0), Vec3::new(2.7, 0.16, 0.98), dark);
-        mesh.add_box(
-            Vec3::new(cx, 1.05, 0.0),
-            Vec3::new(2.65, 0.92, 0.86),
-            palette.car,
-        );
-        mesh.add_box(
-            Vec3::new(cx, 1.56, 0.0),
-            Vec3::new(2.8, 0.12, 0.98),
-            palette.car_roof,
-        );
-        mesh.add_box(
-            Vec3::new(cx, 0.78, 0.0),
-            Vec3::new(2.66, 0.10, 0.90),
-            palette.accent,
-        );
-        for &dx in &[-0.65_f32, 0.55] {
+#[derive(Clone, Copy)]
+enum Wagon {
+    Coal,
+    Box([f32; 3]),
+    Tank,
+    Brake,
+}
+
+fn add_wagon(mesh: &mut MeshBuilder, wheels: &mut Vec<WheelSpec>, cx: f32, kind: Wagon) {
+    let dark = [0.18, 0.17, 0.18];
+    let wood = [0.45, 0.30, 0.16];
+    let wheel_r = 0.21;
+    mesh.add_box(Vec3::new(cx, 0.56, 0.0), Vec3::new(3.15, 0.14, 1.0), dark);
+    match kind {
+        Wagon::Coal => {
+            let coal = [0.14, 0.13, 0.12];
+            mesh.add_box(
+                Vec3::new(cx, 0.72, 0.0),
+                Vec3::new(2.85, 0.08, 0.86),
+                [0.28, 0.20, 0.13],
+            );
             for &side in &[-1.0_f32, 1.0] {
                 mesh.add_box(
-                    Vec3::new(cx + dx, 1.12, side * 0.45),
-                    Vec3::new(0.46, 0.36, 0.05),
-                    window,
+                    Vec3::new(cx, 0.98, side * 0.46),
+                    Vec3::new(2.95, 0.46, 0.08),
+                    wood,
                 );
             }
-        }
-        for &dx in &[-0.85_f32, 0.85] {
-            for &side in &[-1.0_f32, 1.0] {
-                wheels.push(WheelSpec {
-                    local: Vec3::new(cx + dx, RAIL_TOP + car_radius, side * HALF_GAUGE),
-                    radius: car_radius,
-                });
+            for &end in &[-1.0_f32, 1.0] {
+                mesh.add_box(
+                    Vec3::new(cx + end * 1.46, 0.98, 0.0),
+                    Vec3::new(0.08, 0.46, 0.86),
+                    scale_color(wood, 0.85),
+                );
             }
+            mesh.add_smooth_ellipsoid(
+                Vec3::new(cx + 0.15, 1.02, 0.0),
+                Vec3::new(1.05, 0.26, 0.34),
+                coal,
+            );
+            mesh.add_smooth_ellipsoid(
+                Vec3::new(cx - 0.85, 0.98, 0.04),
+                Vec3::new(0.48, 0.2, 0.28),
+                [0.10, 0.10, 0.11],
+            );
+        }
+        Wagon::Box(color) => {
+            mesh.add_box(Vec3::new(cx, 1.18, 0.0), Vec3::new(2.9, 1.12, 0.96), color);
+            mesh.add_box(
+                Vec3::new(cx, 1.78, 0.0),
+                Vec3::new(3.05, 0.1, 1.06),
+                scale_color(color, 0.72),
+            );
+            mesh.add_box(
+                Vec3::new(cx + 0.15, 1.15, 0.5),
+                Vec3::new(1.15, 0.9, 0.04),
+                scale_color(color, 0.8),
+            );
+            mesh.add_box(
+                Vec3::new(cx + 0.15, 1.15, -0.5),
+                Vec3::new(1.15, 0.9, 0.04),
+                scale_color(color, 0.8),
+            );
+        }
+        Wagon::Tank => {
+            let silver = [0.70, 0.73, 0.75];
+            let band = [0.45, 0.18, 0.16];
+            mesh.add_cylinder(
+                Vec3::new(cx - 1.2, 1.18, 0.0),
+                Vec3::new(cx + 1.2, 1.18, 0.0),
+                0.46,
+                28,
+                silver,
+            );
+            for &dx in &[-0.55_f32, 0.55] {
+                mesh.add_cylinder(
+                    Vec3::new(cx + dx - 0.06, 1.18, 0.0),
+                    Vec3::new(cx + dx + 0.06, 1.18, 0.0),
+                    0.49,
+                    28,
+                    band,
+                );
+            }
+            mesh.add_cylinder(
+                Vec3::new(cx, 1.58, 0.0),
+                Vec3::new(cx, 1.92, 0.0),
+                0.16,
+                20,
+                scale_color(silver, 0.85),
+            );
+            mesh.add_box(
+                Vec3::new(cx, 1.66, 0.0),
+                Vec3::new(2.2, 0.04, 0.28),
+                [0.22, 0.22, 0.24],
+            );
+        }
+        Wagon::Brake => {
+            let brown = [0.40, 0.24, 0.15];
+            let cream = [0.86, 0.78, 0.58];
+            mesh.add_box(
+                Vec3::new(cx + 0.15, 1.12, 0.0),
+                Vec3::new(2.35, 1.0, 0.94),
+                brown,
+            );
+            mesh.add_box(
+                Vec3::new(cx + 0.15, 1.66, 0.0),
+                Vec3::new(2.5, 0.1, 1.04),
+                scale_color(brown, 0.7),
+            );
+            // Raised lookout in the middle of a brake van.
+            mesh.add_box(
+                Vec3::new(cx + 0.15, 1.95, 0.0),
+                Vec3::new(0.72, 0.5, 0.72),
+                cream,
+            );
+            mesh.add_box(
+                Vec3::new(cx + 0.15, 2.24, 0.0),
+                Vec3::new(0.86, 0.08, 0.86),
+                scale_color(brown, 0.65),
+            );
+            for &side in &[-1.0_f32, 1.0] {
+                mesh.add_box(
+                    Vec3::new(cx + 0.15, 1.98, side * 0.38),
+                    Vec3::new(0.36, 0.22, 0.04),
+                    [0.72, 0.86, 0.90],
+                );
+            }
+            // Open veranda at the rear, with a tail lamp.
+            let rear = cx - 1.45;
+            mesh.add_box(
+                Vec3::new(rear, 0.78, 0.0),
+                Vec3::new(0.7, 0.1, 0.9),
+                [0.34, 0.22, 0.14],
+            );
+            for &side in &[-1.0_f32, 1.0] {
+                mesh.add_box(
+                    Vec3::new(rear, 1.15, side * 0.42),
+                    Vec3::new(0.7, 0.08, 0.06),
+                    [0.16, 0.16, 0.17],
+                );
+            }
+            mesh.add_box(
+                Vec3::new(rear - 0.32, 1.15, 0.0),
+                Vec3::new(0.06, 0.08, 0.84),
+                [0.16, 0.16, 0.17],
+            );
+            mesh.add_box(
+                Vec3::new(rear - 0.36, 1.05, 0.0),
+                Vec3::new(0.1, 0.16, 0.16),
+                [0.75, 0.12, 0.1],
+            );
         }
     }
+    add_axles(wheels, cx, 0.95, wheel_r);
+}
 
-    TrainAsset {
-        mesh: mesh.finish(),
-        wheels,
-        chimney,
+fn add_axles(wheels: &mut Vec<WheelSpec>, cx: f32, spread: f32, radius: f32) {
+    for &dx in &[-spread, spread] {
+        for &side in &[-1.0_f32, 1.0] {
+            wheels.push(WheelSpec {
+                local: Vec3::new(cx + dx, RAIL_TOP + radius, side * HALF_GAUGE),
+                radius,
+            });
+        }
     }
 }
 
@@ -1628,4 +2344,209 @@ mod tests {
             signal.direction,
         ));
     }
+
+    #[test]
+    fn pulling_away_smokes_harder_than_idling() {
+        let idle = emission_rate(0.0, Effort::Idle);
+        let pull = emission_rate(3.0, Effort::Accelerating);
+        let cruise = emission_rate(7.2, Effort::Cruising);
+        assert!(
+            idle < 0.75,
+            "a stopped engine should only wisp, rate {idle}"
+        );
+        assert!(
+            pull > cruise,
+            "accelerating ({pull}) should out-smoke the cruise ({cruise})"
+        );
+        assert!(pull > idle * 2.5);
+    }
+
+    #[test]
+    fn acceleration_leaves_the_platform_and_reaches_cruise() {
+        let run = &train_runs()[0];
+        let profile = run_profile(run);
+        let resting = passenger_motion(run, 0.4);
+        assert_eq!(resting.effort, Effort::Idle);
+        assert!(resting.speed < 0.05);
+        let mid = passenger_motion(run, run.dwell + profile.accel_time * 0.5);
+        assert_eq!(mid.effort, Effort::Accelerating);
+        assert!(mid.speed > 1.0 && mid.speed < run.cruise);
+        let cruising = passenger_motion(run, run.dwell + profile.accel_time + 1.0);
+        assert_eq!(cruising.effort, Effort::Cruising);
+        assert!((cruising.speed - run.cruise).abs() < 0.05);
+    }
+
+    #[test]
+    fn freight_rake_is_longer_than_the_passenger_train() {
+        assert!(FREIGHT_TAIL > TRAIN_TAIL + 8.0);
+        let world = build_world();
+        let passenger = world
+            .trains
+            .iter()
+            .find(|train| train.service == Service::Passenger)
+            .unwrap();
+        let freight = world
+            .trains
+            .iter()
+            .find(|train| train.service == Service::Freight)
+            .unwrap();
+        assert!(freight.wheels.len() > passenger.wheels.len());
+        assert!((freight.chimney - LOCO_CHIMNEY).length() < 1e-4);
+        assert_eq!(freight.nose, TRAIN_NOSE);
+    }
+
+    #[test]
+    fn smoke_stays_where_it_was_emitted() {
+        let mut traffic = Traffic::new();
+        traffic.advance_to(12.0);
+        let run = &train_runs()[0];
+        let before_x = traffic.origin(0, Service::Passenger);
+        let chimney = chimney_world(before_x, run.track_z, run.direction);
+        let born: Vec<(usize, Vec3, f32)> = traffic
+            .smoke
+            .puffs
+            .iter()
+            .enumerate()
+            .filter(|(_, puff)| puff.alive && (puff.position.z - run.track_z).abs() < 1.5)
+            .map(|(index, puff)| (index, puff.position, puff.age))
+            .collect();
+        assert!(
+            born.len() >= 4,
+            "expected a trail already, found {}",
+            born.len()
+        );
+        traffic.advance_to(12.7);
+        let after_x = traffic.origin(0, Service::Passenger);
+        let train_dx = after_x - before_x;
+        assert!(train_dx > 3.0, "passenger should have moved, dx {train_dx}");
+        let mut stayed = 0;
+        for (index, position, age) in born {
+            let puff = &traffic.smoke.puffs[index];
+            if puff.alive && puff.age > age {
+                let dx = puff.position.x - position.x;
+                assert!(
+                    dx.abs() < 1.2,
+                    "puff followed the train (puff dx {dx}, train dx {train_dx})"
+                );
+                assert!(puff.position.y > position.y + 0.15, "puff should rise");
+                stayed += 1;
+            }
+        }
+        assert!(stayed >= 3, "puffs were recycled instead of drifting");
+        let chimney_now = chimney_world(after_x, run.track_z, run.direction);
+        let trail = traffic.smoke.puffs.iter().filter(|puff| {
+            puff.alive
+                && (puff.position.z - run.track_z).abs() < 1.5
+                && chimney_now.x - puff.position.x > 4.0
+        });
+        assert!(
+            trail.count() >= 3,
+            "a moving train should leave smoke behind it"
+        );
+        let _ = chimney;
+    }
+
+    #[test]
+    fn freight_shares_each_road_without_overlap_and_waits_at_red() {
+        for (run, spec) in train_runs().iter().zip(freight_specs().iter()) {
+            let average = LOOP_SPAN / run_profile(run).period;
+            assert!(
+                spec.cruise > average + 0.25,
+                "freight should gain overall on road {}",
+                spec.track_z
+            );
+            assert!(spec.cruise < run.cruise - 0.25);
+        }
+
+        let mut traffic = Traffic::new();
+        let runs = train_runs();
+        let specs = freight_specs();
+        let mut held = [false; 2];
+        let mut held_at = [None; 2];
+        let mut dwell_held = [None; 2];
+        let mut passed: [Option<(f32, f32, f32)>; 2] = [None, None];
+        let mut min_speed = [f32::MAX; 2];
+        let steps = 9_600;
+        let dt = 0.05;
+        for step in 0..steps {
+            let time = step as f32 * dt;
+            traffic.advance_to(time);
+            for road in 0..2 {
+                let passenger = passenger_motion(&runs[road], time);
+                let freight = traffic.freight[road];
+                let spec = &specs[road];
+                let p_span = consist_span(passenger.x, spec.direction, TRAIN_NOSE, TRAIN_TAIL);
+                let f_span = consist_span(freight.x, spec.direction, spec.nose, spec.tail);
+                assert!(
+                    !spans_overlap(p_span, f_span, 0.4),
+                    "overlap on road {road} at t={time:.2}: passenger {:.1} freight {:.1}",
+                    passenger.x,
+                    freight.x
+                );
+                min_speed[road] = min_speed[road].min(freight.speed);
+                let front = freight.x + spec.direction * spec.nose;
+                let dwelling = passenger.effort == Effort::Idle
+                    && (passenger.x - runs[road].stop_x).abs() < 0.4;
+                for signal in block_signals() {
+                    if (signal.track_z - spec.track_z).abs() > 0.2 {
+                        continue;
+                    }
+                    let occupied = block_occupied(
+                        passenger.x + spec.direction * TRAIN_NOSE,
+                        passenger.x - spec.direction * TRAIN_TAIL,
+                        signal.signal_x,
+                        signal.clear_x,
+                        signal.direction,
+                    );
+                    if !occupied || freight.speed > 0.2 {
+                        continue;
+                    }
+                    let dist = forward_delta(front, signal.signal_x, spec.direction);
+                    if dist > 2.4 && dist < 5.0 {
+                        held[road] = true;
+                        if held_at[road].is_none() {
+                            held_at[road] = Some((time, passenger.x, passenger.effort, freight.x));
+                        }
+                        if dwelling && dwell_held[road].is_none() {
+                            dwell_held[road] = Some(time);
+                        }
+                    }
+                }
+                let loco_in_halt = freight.x > STATION_X0 + 1.0 && freight.x < STATION_X1 - 1.0;
+                let passenger_clear = (passenger.x - freight.x).abs() > 36.0
+                    && !(passenger.x > STATION_X0 && passenger.x < STATION_X1);
+                if passed[road].is_none() && loco_in_halt && freight.speed > 4.0 && passenger_clear
+                {
+                    passed[road] = Some((time, freight.x, passenger.x));
+                }
+            }
+        }
+        assert!(
+            held[0] && held[1],
+            "both freights should be held at a red signal: {held:?} min speed {min_speed:?} passed {passed:?}"
+        );
+        assert!(
+            dwell_held.iter().any(|moment| moment.is_some()),
+            "a freight should wait while a passenger is dwelling: {dwell_held:?} held_at {held_at:?}"
+        );
+        assert!(
+            passed[0].is_some() && passed[1].is_some(),
+            "both freights should run through the halt: {passed:?}"
+        );
+    }
+}
+
+fn consist_span(x: f32, direction: f32, nose: f32, tail: f32) -> (f32, f32) {
+    let front = x + direction * nose;
+    let rear = x - direction * tail;
+    (rear.min(front), rear.max(front))
+}
+
+fn spans_overlap(a: (f32, f32), b: (f32, f32), margin: f32) -> bool {
+    let a = (a.0 - margin, a.1 + margin);
+    let shifted = [0.0, LOOP_SPAN, -LOOP_SPAN];
+    shifted.iter().any(|shift| {
+        let b = (b.0 + shift, b.1 + shift);
+        a.0 < b.1 && b.0 < a.1
+    })
 }

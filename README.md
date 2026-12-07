@@ -1,6 +1,6 @@
 # stepancheg.github.io
 
-Personal site for [Stepan Koltsov](https://github.com/stepancheg): a static page with a small countryside — field, trees, a halt, and two trains passing in opposite directions. The scene is simulated and drawn by a Rust program compiled to WebAssembly, using WebGL2. Nothing here needs a server.
+Personal site for [Stepan Koltsov](https://github.com/stepancheg): a static page with a small countryside — field, trees, a halt, and trains passing in opposite directions. Each road has a passenger train that calls at the station and a longer freight that runs through, held at a red signal when the block ahead is occupied. The scene is simulated and drawn by a Rust program compiled to WebAssembly, using WebGL2. Nothing here needs a server.
 
 The published files are `index.html` and `pkg/`. GitHub Pages serves them from the root of the default branch.
 

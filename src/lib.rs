@@ -21,8 +21,8 @@ use web_sys::{
 use crate::geom::MeshBuilder;
 use crate::gpu::{FrameUniforms, GpuMesh, Renderer};
 use crate::scene::{
-    block_occupied, block_signals, distance_travelled, train_origin_x, train_runs, TrainAsset,
-    WheelSpec, FOG_COLOR, TRACK_Z, TRAIN_NOSE, TRAIN_TAIL,
+    block_occupied, block_signals, distance_travelled, Service, SmokePuff, Traffic, TrainAsset,
+    WheelSpec, FOG_COLOR,
 };
 
 const MODE_LIT: f32 = 0.0;
@@ -46,9 +46,12 @@ struct Input {
 struct Train {
     mesh: GpuMesh,
     wheels: Vec<WheelSpec>,
-    chimney: Vec3,
     track_z: f32,
     direction: f32,
+    road: usize,
+    service: Service,
+    nose: f32,
+    tail: f32,
 }
 
 struct App {
@@ -61,7 +64,8 @@ struct App {
     wheel: GpuMesh,
     puff: GpuMesh,
     lamp: GpuMesh,
-    trains: [Train; 2],
+    trains: Vec<Train>,
+    traffic: Traffic,
     input: Rc<RefCell<Input>>,
     elapsed: f32,
     freeze: bool,
@@ -108,10 +112,10 @@ fn boot() -> Result<(), JsValue> {
     let mut lamp_builder = MeshBuilder::new();
     lamp_builder.add_smooth_ellipsoid(Vec3::ZERO, Vec3::ONE, [1.0, 1.0, 1.0]);
     let lamp = renderer.upload(&lamp_builder.finish())?;
-    let trains = [
-        upload_train(&renderer, &world.trains[0], TRACK_Z[0], 1.0)?,
-        upload_train(&renderer, &world.trains[1], TRACK_Z[1], -1.0)?,
-    ];
+    let mut trains = Vec::with_capacity(world.trains.len());
+    for asset in &world.trains {
+        trains.push(upload_train(&renderer, asset)?);
+    }
 
     let query = page_query();
     let reduced_motion = window
@@ -150,6 +154,7 @@ fn boot() -> Result<(), JsValue> {
         puff,
         lamp,
         trains,
+        traffic: Traffic::new(),
         input,
         elapsed: query.time,
         freeze: query.freeze,
@@ -160,18 +165,20 @@ fn boot() -> Result<(), JsValue> {
     Ok(())
 }
 
-fn upload_train(
-    renderer: &Renderer,
-    asset: &TrainAsset,
-    track_z: f32,
-    direction: f32,
-) -> Result<Train, JsValue> {
+fn upload_train(renderer: &Renderer, asset: &TrainAsset) -> Result<Train, JsValue> {
+    assert!(
+        (asset.chimney.x - 1.15).abs() < 1e-3 && (asset.chimney.y - 1.72).abs() < 1e-3,
+        "locomotive chimney should stay on the smokebox"
+    );
     Ok(Train {
         mesh: renderer.upload(&asset.mesh)?,
         wheels: asset.wheels.clone(),
-        chimney: asset.chimney,
-        track_z,
-        direction,
+        track_z: asset.track_z,
+        direction: asset.direction,
+        road: asset.road,
+        service: asset.service,
+        nose: asset.nose,
+        tail: asset.tail,
     })
 }
 
@@ -208,6 +215,7 @@ impl App {
                 self.input.borrow_mut().auto_yaw += dt * 0.045;
             }
         }
+        self.traffic.advance_to(self.elapsed);
 
         let (width, height) = framebuffer_size(&self.canvas);
         if self.canvas.width() != width as u32 || self.canvas.height() != height as u32 {
@@ -278,14 +286,15 @@ impl App {
         draw(&self.ground, Mat4::IDENTITY, MODE_LIT, false);
         draw(&self.props, Mat4::IDENTITY, MODE_LIT, true);
 
-        let runs = train_runs();
+        let sim_time = self.traffic.time();
         for train in &self.trains {
-            let run = runs
-                .iter()
-                .find(|run| (run.track_z - train.track_z).abs() < 0.2)
-                .expect("a schedule for every train");
-            let x = train_origin_x(run, self.elapsed);
-            let travelled = distance_travelled(run, self.elapsed);
+            let x = self.traffic.origin(train.road, train.service);
+            let travelled = match train.service {
+                Service::Passenger => {
+                    distance_travelled(&crate::scene::train_runs()[train.road], sim_time)
+                }
+                Service::Freight => self.traffic.freight_travelled(train.road),
+            };
             let model = Mat4::from_translation(Vec3::new(x, 0.0, train.track_z))
                 * Mat4::from_rotation_y(if train.direction > 0.0 {
                     0.0
@@ -301,37 +310,45 @@ impl App {
                     * Mat4::from_scale(Vec3::splat(wheel.radius));
                 draw(&self.wheel, wheel_model, MODE_LIT, true);
             }
-            for puff in 0..4 {
-                let age = (self.elapsed * 0.42 + puff as f32 * 0.25).fract();
-                let sway = (self.elapsed * 1.4 + puff as f32).sin() * 0.12;
-                let offset = train.chimney
-                    + Vec3::new(-0.05 + sway, 0.12 + age * 2.1, (puff as f32 - 1.5) * 0.04);
-                let scale = 0.05 + age * 0.32;
-                let puff_model =
-                    model * Mat4::from_translation(offset) * Mat4::from_scale(Vec3::splat(scale));
-                draw(&self.puff, puff_model, MODE_UNLIT, false);
-            }
         }
 
         if !shadow {
+            self.draw_smoke(uniforms);
             self.draw_signals(uniforms);
+        }
+    }
+
+    fn draw_smoke(&self, uniforms: &FrameUniforms) {
+        let mut puffs: Vec<SmokePuff> = self.traffic.smoke_puffs();
+        puffs.sort_by(|a, b| {
+            b.age
+                .partial_cmp(&a.age)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        for puff in puffs {
+            let life = puff.life.max(0.001);
+            let u = (puff.age / life).clamp(0.0, 1.0);
+            let scale = 0.16 + puff.vigor * 0.06 + u * (0.22 + puff.vigor * 0.14);
+            let alpha = (1.0 - u).powf(1.2) * (0.62 + puff.vigor * 0.28);
+            if alpha < 0.035 {
+                continue;
+            }
+            let model = Mat4::from_translation(puff.position)
+                * Mat4::from_scale(Vec3::new(scale * 1.2, scale * 0.82, scale * 1.2));
+            self.renderer
+                .draw_transparent(&self.puff, &model, &uniforms.view_proj, alpha);
         }
     }
 
     fn draw_signals(&self, uniforms: &FrameUniforms) {
         for signal in block_signals() {
-            let train = self
-                .trains
-                .iter()
-                .find(|train| (train.track_z - signal.track_z).abs() < 0.2);
-            let danger = train.is_some_and(|train| {
-                let run = train_runs()
-                    .into_iter()
-                    .find(|run| (run.track_z - train.track_z).abs() < 0.2)
-                    .expect("a schedule for every train");
-                let x = train_origin_x(&run, self.elapsed);
-                let front = x + train.direction * TRAIN_NOSE;
-                let rear = x - train.direction * TRAIN_TAIL;
+            let danger = self.trains.iter().any(|train| {
+                if (train.track_z - signal.track_z).abs() > 0.2 {
+                    return false;
+                }
+                let x = self.traffic.origin(train.road, train.service);
+                let front = x + train.direction * train.nose;
+                let rear = x - train.direction * train.tail;
                 block_occupied(
                     front,
                     rear,

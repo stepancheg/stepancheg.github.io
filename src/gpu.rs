@@ -111,7 +111,7 @@ void main() {
         float fog = smoothstep(58.0, 145.0, dist);
         color = mix(color, pow(u_fog_color, vec3(2.2)), fog);
     }
-    frag_color = vec4(pow(max(color, vec3(0.0)), vec3(1.0 / 2.2)), 1.0);
+    frag_color = vec4(pow(max(color, vec3(0.0)), vec3(1.0 / 2.2)), u_alpha);
 }
 "#;
 
@@ -415,6 +415,20 @@ impl Renderer {
         gl.uniform1f(Some(&self.color.mode), mode);
         gl.bind_vertex_array(Some(&mesh.vao));
         gl.draw_elements_with_i32(Gl::TRIANGLES, mesh.index_count, Gl::UNSIGNED_INT, 0);
+    }
+
+    /// Soft world-space smoke. Depth-tested so it sits in the scene, but it
+    /// does not write depth, and `alpha` fades the puff out.
+    pub fn draw_transparent(&self, mesh: &GpuMesh, model: &Mat4, view_proj: &Mat4, alpha: f32) {
+        let gl = &self.gl;
+        gl.enable(Gl::BLEND);
+        gl.blend_func(Gl::SRC_ALPHA, Gl::ONE_MINUS_SRC_ALPHA);
+        gl.depth_mask(false);
+        gl.uniform1f(Some(&self.color.alpha), alpha.clamp(0.0, 1.0));
+        self.draw_color(mesh, model, view_proj, 1.0);
+        gl.uniform1f(Some(&self.color.alpha), 1.0);
+        gl.depth_mask(true);
+        gl.disable(Gl::BLEND);
     }
 }
 
