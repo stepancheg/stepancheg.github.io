@@ -521,7 +521,7 @@ fn add_station(mesh: &mut MeshBuilder) {
             Vec3::new(cx, y_ridge + 1.05, bz),
             Vec3::new(cx, y_ridge + 1.4, bz),
             0.1,
-            6,
+            16,
             [0.4, 0.2, 0.16],
         );
     }
@@ -542,7 +542,7 @@ fn add_station(mesh: &mut MeshBuilder) {
             Vec3::new(col_x, platform_top, col_z),
             Vec3::new(col_x, canopy_y - 0.05, col_z),
             0.055,
-            6,
+            16,
             iron,
         );
         mesh.add_box(
@@ -570,7 +570,7 @@ fn add_station(mesh: &mut MeshBuilder) {
         Vec3::new(lamp_x, platform_top, lamp_z),
         Vec3::new(lamp_x, platform_top + 2.15, lamp_z),
         0.045,
-        6,
+        16,
         iron,
     );
     mesh.add_box(
@@ -857,7 +857,7 @@ fn add_footbridge(
             Vec3::new(col_x, platform_top, col_z),
             Vec3::new(col_x, canopy_y - 0.05, col_z),
             0.055,
-            6,
+            16,
             iron,
         );
         mesh.add_box(
@@ -891,7 +891,7 @@ fn add_footbridge(
         Vec3::new(lamp_x, platform_top, lamp_z),
         Vec3::new(lamp_x, platform_top + 2.15, lamp_z),
         0.045,
-        6,
+        16,
         iron,
     );
     mesh.add_box(
@@ -1218,7 +1218,7 @@ fn add_signals(mesh: &mut MeshBuilder) {
             Vec3::new(signal.x, 0.0, signal.z),
             Vec3::new(signal.x, 2.45, signal.z),
             0.055,
-            6,
+            16,
             post,
         );
         mesh.add_box(
@@ -1257,19 +1257,19 @@ fn build_train(palette: TrainPalette) -> TrainAsset {
         Vec3::new(-0.15, 1.02, 0.0),
         Vec3::new(1.65, 1.02, 0.0),
         0.40,
-        10,
+        28,
         palette.boiler,
     );
     mesh.add_cylinder(
         Vec3::new(0.35, 1.02, 0.0),
         Vec3::new(0.48, 1.02, 0.0),
         0.43,
-        10,
+        28,
         scale_color(palette.boiler, 0.75),
     );
-    mesh.add_sphere(
+    mesh.add_smooth_ellipsoid(
         Vec3::new(0.55, 1.40, 0.0),
-        0.13,
+        Vec3::splat(0.13),
         scale_color(palette.boiler, 0.7),
     );
     // Nose and headlamp.
@@ -1277,7 +1277,7 @@ fn build_train(palette: TrainPalette) -> TrainAsset {
         Vec3::new(1.65, 0.92, 0.0),
         Vec3::new(2.05, 0.78, 0.0),
         0.28,
-        8,
+        24,
         scale_color(palette.boiler, 0.9),
     );
     mesh.add_box(
@@ -1297,14 +1297,14 @@ fn build_train(palette: TrainPalette) -> TrainAsset {
         Vec3::new(chimney.x, 1.28, 0.0),
         chimney,
         0.10,
-        8,
+        24,
         [0.20, 0.18, 0.18],
     );
     mesh.add_cylinder(
         Vec3::new(chimney.x, chimney.y - 0.08, 0.0),
         Vec3::new(chimney.x, chimney.y + 0.06, 0.0),
         0.15,
-        8,
+        24,
         [0.15, 0.14, 0.14],
     );
 
@@ -1404,14 +1404,14 @@ fn build_wheel() -> MeshBuilder {
         Vec3::new(0.0, 0.0, -0.16),
         Vec3::new(0.0, 0.0, 0.16),
         1.0,
-        10,
+        28,
         tire,
     );
     mesh.add_cylinder(
         Vec3::new(0.0, 0.0, -0.20),
         Vec3::new(0.0, 0.0, 0.20),
         0.42,
-        8,
+        24,
         hub,
     );
     mesh

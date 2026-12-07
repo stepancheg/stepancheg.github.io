@@ -107,6 +107,9 @@ impl MeshBuilder {
         self.add_quad(c001, c011, c010, c000, color, center);
     }
 
+    /// Cylinder with a smooth wall and flat caps. Side vertices are shared and
+    /// carry radial normals; cap vertices are separate, so the rim stays a
+    /// hard edge.
     pub fn add_cylinder(&mut self, a: Vec3, b: Vec3, radius: f32, sides: u32, color: [f32; 3]) {
         let axis = b - a;
         let len = axis.length();
@@ -119,19 +122,28 @@ impl MeshBuilder {
         let bitangent = dir.cross(tangent).normalize();
         let sides = sides.max(3);
         let mid = (a + b) * 0.5;
-        let mut ring_a = Vec::with_capacity(sides as usize);
-        let mut ring_b = Vec::with_capacity(sides as usize);
+        let mut side_a = Vec::with_capacity(sides as usize);
+        let mut side_b = Vec::with_capacity(sides as usize);
+        let mut cap_a = Vec::with_capacity(sides as usize);
+        let mut cap_b = Vec::with_capacity(sides as usize);
         for i in 0..sides {
             let theta = i as f32 / sides as f32 * std::f32::consts::TAU;
-            let offset = tangent * theta.cos() + bitangent * theta.sin();
-            ring_a.push(a + offset * radius);
-            ring_b.push(b + offset * radius);
+            let radial = tangent * theta.cos() + bitangent * theta.sin();
+            let pa = a + radial * radius;
+            let pb = b + radial * radius;
+            side_a.push(self.push(pa, radial, color));
+            side_b.push(self.push(pb, radial, color));
+            cap_a.push(self.push(pa, -dir, color));
+            cap_b.push(self.push(pb, dir, color));
         }
+        let center_a = self.push(a, -dir, color);
+        let center_b = self.push(b, dir, color);
         for i in 0..sides as usize {
             let j = (i + 1) % sides as usize;
-            self.add_quad(ring_a[i], ring_a[j], ring_b[j], ring_b[i], color, mid);
-            self.add_tri(a, ring_a[j], ring_a[i], color, mid);
-            self.add_tri(b, ring_b[i], ring_b[j], color, mid);
+            self.add_indexed_tri(side_a[i], side_a[j], side_b[j], mid);
+            self.add_indexed_tri(side_a[i], side_b[j], side_b[i], mid);
+            self.add_indexed_tri(center_a, cap_a[j], cap_a[i], mid);
+            self.add_indexed_tri(center_b, cap_b[i], cap_b[j], mid);
         }
     }
 
@@ -473,6 +485,39 @@ mod tests {
         for (stored, geometric) in face_normals(&mesh) {
             assert!(stored.dot(geometric) > 0.0);
         }
+    }
+
+    #[test]
+    fn cylinder_wall_is_smooth_and_caps_stay_flat() {
+        let mut mesh = MeshBuilder::new();
+        mesh.add_cylinder(Vec3::ZERO, Vec3::Y * 2.0, 1.0, 24, [0.8, 0.2, 0.1]);
+        let mesh = mesh.finish();
+        let mut radial = 0;
+        let mut axial = 0;
+        let mut varied_side = false;
+        let mut previous_radial = None;
+        for chunk in mesh.vertices.chunks(9) {
+            let normal = Vec3::new(chunk[3], chunk[4], chunk[5]);
+            if normal.y.abs() < 0.05 {
+                radial += 1;
+                if let Some(prev) = previous_radial {
+                    if normal.dot(prev) < 0.999 {
+                        varied_side = true;
+                    }
+                }
+                previous_radial = Some(normal);
+                let radial_dir = Vec3::new(chunk[0], 0.0, chunk[2]).normalize();
+                assert!(
+                    normal.dot(radial_dir) > 0.99,
+                    "side normal should be radial"
+                );
+            } else if normal.y.abs() > 0.95 {
+                axial += 1;
+            }
+        }
+        assert!(radial >= 48, "both rims need a radial normal each");
+        assert!(axial >= 50, "caps need their own flat normals");
+        assert!(varied_side, "neighboring side normals should turn");
     }
 
     #[test]
