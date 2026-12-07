@@ -21,11 +21,10 @@ use web_sys::{
 use crate::geom::MeshBuilder;
 use crate::gpu::{FrameUniforms, GpuMesh, Renderer};
 use crate::scene::{
-    block_occupied, block_signals, TrainAsset, WheelSpec, FOG_COLOR, LOOP_SPAN, TRACK_Z,
-    TRAIN_NOSE, TRAIN_TAIL,
+    block_occupied, block_signals, distance_travelled, train_origin_x, train_runs, TrainAsset,
+    WheelSpec, FOG_COLOR, TRACK_Z, TRAIN_NOSE, TRAIN_TAIL,
 };
 
-const SPEED: f32 = 8.0;
 const MODE_LIT: f32 = 0.0;
 const MODE_UNLIT: f32 = 1.0;
 const MODE_SKY: f32 = 2.0;
@@ -50,7 +49,6 @@ struct Train {
     chimney: Vec3,
     track_z: f32,
     direction: f32,
-    origin: f32,
 }
 
 struct App {
@@ -111,8 +109,8 @@ fn boot() -> Result<(), JsValue> {
     lamp_builder.add_smooth_ellipsoid(Vec3::ZERO, Vec3::ONE, [1.0, 1.0, 1.0]);
     let lamp = renderer.upload(&lamp_builder.finish())?;
     let trains = [
-        upload_train(&renderer, &world.trains[0], TRACK_Z[0], 1.0, -1.6)?,
-        upload_train(&renderer, &world.trains[1], TRACK_Z[1], -1.0, 11.0)?,
+        upload_train(&renderer, &world.trains[0], TRACK_Z[0], 1.0)?,
+        upload_train(&renderer, &world.trains[1], TRACK_Z[1], -1.0)?,
     ];
 
     let query = page_query();
@@ -167,7 +165,6 @@ fn upload_train(
     asset: &TrainAsset,
     track_z: f32,
     direction: f32,
-    origin: f32,
 ) -> Result<Train, JsValue> {
     Ok(Train {
         mesh: renderer.upload(&asset.mesh)?,
@@ -175,7 +172,6 @@ fn upload_train(
         chimney: asset.chimney,
         track_z,
         direction,
-        origin,
     })
 }
 
@@ -282,9 +278,14 @@ impl App {
         draw(&self.ground, Mat4::IDENTITY, MODE_LIT, false);
         draw(&self.props, Mat4::IDENTITY, MODE_LIT, true);
 
-        let travel = self.elapsed * SPEED;
+        let runs = train_runs();
         for train in &self.trains {
-            let x = wrapped(train.origin + train.direction * travel);
+            let run = runs
+                .iter()
+                .find(|run| (run.track_z - train.track_z).abs() < 0.2)
+                .expect("a schedule for every train");
+            let x = train_origin_x(run, self.elapsed);
+            let travelled = distance_travelled(run, self.elapsed);
             let model = Mat4::from_translation(Vec3::new(x, 0.0, train.track_z))
                 * Mat4::from_rotation_y(if train.direction > 0.0 {
                     0.0
@@ -293,7 +294,7 @@ impl App {
                 });
             draw(&train.mesh, model, MODE_LIT, true);
             for wheel in &train.wheels {
-                let spin = -travel / wheel.radius;
+                let spin = -travelled / wheel.radius;
                 let wheel_model = model
                     * Mat4::from_translation(wheel.local)
                     * Mat4::from_rotation_z(spin)
@@ -318,14 +319,17 @@ impl App {
     }
 
     fn draw_signals(&self, uniforms: &FrameUniforms) {
-        let travel = self.elapsed * SPEED;
         for signal in block_signals() {
             let train = self
                 .trains
                 .iter()
                 .find(|train| (train.track_z - signal.track_z).abs() < 0.2);
             let danger = train.is_some_and(|train| {
-                let x = wrapped(train.origin + train.direction * travel);
+                let run = train_runs()
+                    .into_iter()
+                    .find(|run| (run.track_z - train.track_z).abs() < 0.2)
+                    .expect("a schedule for every train");
+                let x = train_origin_x(&run, self.elapsed);
                 let front = x + train.direction * TRAIN_NOSE;
                 let rear = x - train.direction * TRAIN_TAIL;
                 block_occupied(
@@ -386,11 +390,6 @@ fn cloud_model(index: i32, elapsed: f32) -> Mat4 {
     let z = -55.0 + index as f32 * 16.0;
     let scale = 3.2 + (index % 3) as f32 * 1.1;
     Mat4::from_translation(Vec3::new(x, y, z)) * Mat4::from_scale(Vec3::splat(scale))
-}
-
-fn wrapped(x: f32) -> f32 {
-    let half = LOOP_SPAN * 0.5;
-    (x + half).rem_euclid(LOOP_SPAN) - half
 }
 
 fn framebuffer_size(canvas: &HtmlCanvasElement) -> (i32, i32) {

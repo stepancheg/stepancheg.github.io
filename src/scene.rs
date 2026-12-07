@@ -357,26 +357,53 @@ struct SignalPlace {
     track_z: f32,
 }
 
-/// One signal per road, on the outer side of its own track, upstream of the
-/// station in the direction trains approach.
-fn signal_places() -> [SignalPlace; 2] {
+/// Distant homes, platform homes, and starters. Every post stands on the
+/// outer side of its own road. Homes face arriving trains; starters stand
+/// just beyond the departure end of the platform.
+fn signal_places() -> Vec<SignalPlace> {
     let beside = 1.9;
-    [
-        // This road runs toward +X, so trains approach from the -X end.
-        SignalPlace {
-            x: STATION_X0 - 3.2,
-            z: TRACK_Z[0] + beside,
-            face_x: -1.0,
-            track_z: TRACK_Z[0],
-        },
-        // The other road runs toward -X, so trains approach from the +X end.
-        SignalPlace {
-            x: STATION_X1 + 6.5,
-            z: TRACK_Z[1] - beside,
-            face_x: 1.0,
-            track_z: TRACK_Z[1],
-        },
-    ]
+    let mut places = Vec::new();
+    let near_z = TRACK_Z[0] + beside;
+    // Road running toward +X.
+    places.push(SignalPlace {
+        x: -32.0,
+        z: near_z,
+        face_x: -1.0,
+        track_z: TRACK_Z[0],
+    });
+    places.push(SignalPlace {
+        x: STATION_X0 - 1.5,
+        z: near_z,
+        face_x: -1.0,
+        track_z: TRACK_Z[0],
+    });
+    places.push(SignalPlace {
+        x: STATION_X1 + 1.8,
+        z: near_z,
+        face_x: -1.0,
+        track_z: TRACK_Z[0],
+    });
+    let far_z = TRACK_Z[1] - beside;
+    // Road running toward -X.
+    places.push(SignalPlace {
+        x: 34.0,
+        z: far_z,
+        face_x: 1.0,
+        track_z: TRACK_Z[1],
+    });
+    places.push(SignalPlace {
+        x: STATION_X1 + 1.8,
+        z: far_z,
+        face_x: 1.0,
+        track_z: TRACK_Z[1],
+    });
+    places.push(SignalPlace {
+        x: STATION_X0 - 1.5,
+        z: far_z,
+        face_x: 1.0,
+        track_z: TRACK_Z[1],
+    });
+    places
 }
 
 fn add_station(mesh: &mut MeshBuilder) {
@@ -556,11 +583,13 @@ fn add_station(mesh: &mut MeshBuilder) {
         Vec3::new(0.36, 0.06, 0.36),
         iron,
     );
+    // Sitters look toward +Z, which is the rails on this side of the line.
     add_bench(
         mesh,
         Vec3::new(-3.8, platform_top, inner_z - 1.15),
         wood,
         iron,
+        1.0,
     );
     // Name board, facing the rails.
     let board_z = inner_z - 0.95;
@@ -642,14 +671,16 @@ fn add_sawtooth_valance(
     }
 }
 
-fn add_bench(mesh: &mut MeshBuilder, origin: Vec3, wood: [f32; 3], iron: [f32; 3]) {
+/// `look_z` is +1 when sitters face +Z and -1 when they face -Z. The back is
+/// on the opposite side, toward the outer edge of the platform.
+fn add_bench(mesh: &mut MeshBuilder, origin: Vec3, wood: [f32; 3], iron: [f32; 3], look_z: f32) {
     mesh.add_box(
         origin + Vec3::new(0.0, 0.42, 0.0),
         Vec3::new(1.35, 0.08, 0.42),
         wood,
     );
     mesh.add_box(
-        origin + Vec3::new(0.0, 0.68, -0.16),
+        origin + Vec3::new(0.0, 0.68, -look_z * 0.16),
         Vec3::new(1.35, 0.42, 0.06),
         wood,
     );
@@ -800,11 +831,13 @@ fn add_footbridge(
         iron,
     );
     let wood = [0.46, 0.30, 0.18];
+    // Sitters look toward -Z, the rails; their backs are toward the field.
     add_bench(
         mesh,
         Vec3::new(2.2, platform_top, near_inner + 1.15),
         wood,
         iron,
+        -1.0,
     );
     let lamp_x = -1.6;
     let lamp_z = near_inner + 0.9;
@@ -961,7 +994,7 @@ pub struct BlockSignal {
     pub track_z: f32,
 }
 
-pub fn block_signals() -> [BlockSignal; 2] {
+pub fn block_signals() -> Vec<BlockSignal> {
     signal_places()
         .into_iter()
         .map(|signal| {
@@ -974,10 +1007,107 @@ pub fn block_signals() -> [BlockSignal; 2] {
                 track_z: signal.track_z,
             }
         })
-        .collect::<Vec<_>>()
-        .try_into()
-        .ok()
-        .expect("two signals")
+        .collect()
+}
+
+pub struct TrainRun {
+    pub direction: f32,
+    pub track_z: f32,
+    /// World x of the locomotive origin while the train is dwelling.
+    pub stop_x: f32,
+    pub cruise: f32,
+    pub dwell: f32,
+    pub brake: f32,
+    pub accel: f32,
+    /// Shifts this road's clock so the two trains do not keep the same rhythm.
+    pub phase: f32,
+}
+
+pub struct RunProfile {
+    pub brake_time: f32,
+    pub accel_time: f32,
+    pub cruise_time: f32,
+    pub period: f32,
+}
+
+pub fn train_runs() -> [TrainRun; 2] {
+    [
+        TrainRun {
+            direction: 1.0,
+            track_z: TRACK_Z[0],
+            stop_x: 0.6,
+            cruise: 7.2,
+            dwell: 5.5,
+            brake: 24.0,
+            accel: 18.0,
+            phase: 0.0,
+        },
+        TrainRun {
+            direction: -1.0,
+            track_z: TRACK_Z[1],
+            stop_x: -2.4,
+            cruise: 8.7,
+            dwell: 3.4,
+            brake: 28.0,
+            accel: 22.0,
+            phase: 13.0,
+        },
+    ]
+}
+
+pub fn run_profile(run: &TrainRun) -> RunProfile {
+    let brake_time = 2.0 * run.brake / run.cruise;
+    let accel_time = 2.0 * run.accel / run.cruise;
+    let cruise_time = (LOOP_SPAN - run.brake - run.accel) / run.cruise;
+    RunProfile {
+        brake_time,
+        accel_time,
+        cruise_time,
+        period: run.dwell + brake_time + accel_time + cruise_time,
+    }
+}
+
+/// Distance travelled in the direction of travel since the stop point,
+/// counting whole laps. It stays constant during the dwell.
+pub fn distance_travelled(run: &TrainRun, time: f32) -> f32 {
+    let profile = run_profile(run);
+    let t = time + run.phase;
+    let laps = t.div_euclid(profile.period);
+    let into = t.rem_euclid(profile.period);
+    laps * LOOP_SPAN + forward_from_stop(run, &profile, into)
+}
+
+pub fn train_origin_x(run: &TrainRun, time: f32) -> f32 {
+    let profile = run_profile(run);
+    let into = (time + run.phase).rem_euclid(profile.period);
+    let delta = forward_from_stop(run, &profile, into);
+    wrap_centered(run.stop_x + run.direction * delta)
+}
+
+fn forward_from_stop(run: &TrainRun, profile: &RunProfile, mut t: f32) -> f32 {
+    if t < run.dwell {
+        return 0.0;
+    }
+    t -= run.dwell;
+    if t < profile.accel_time {
+        let tau = t / profile.accel_time;
+        return run.accel * (tau - (std::f32::consts::PI * tau).sin() / std::f32::consts::PI);
+    }
+    t -= profile.accel_time;
+    let cruise_dist = LOOP_SPAN - run.brake - run.accel;
+    if t < profile.cruise_time {
+        return run.accel + run.cruise * t;
+    }
+    t -= profile.cruise_time;
+    let tau = (t / profile.brake_time).clamp(0.0, 1.0);
+    run.accel
+        + cruise_dist
+        + run.brake * (tau + (std::f32::consts::PI * tau).sin() / std::f32::consts::PI)
+}
+
+fn wrap_centered(x: f32) -> f32 {
+    let half = LOOP_SPAN * 0.5;
+    (x + half).rem_euclid(LOOP_SPAN) - half
 }
 
 /// Danger from the moment the front passes the signal until the rear has
@@ -1287,13 +1417,56 @@ mod tests {
                 "signal should be on the outer side, not between the roads"
             );
             if signal.track_z > 0.0 {
-                assert!(signal.x < STATION_X0, "approach is before the station");
                 assert!(signal.face_x < 0.0, "lamp faces trains coming from -X");
             } else {
-                assert!(signal.x > STATION_X1);
                 assert!(signal.face_x > 0.0, "lamp faces trains coming from +X");
             }
         }
+        let signals = signal_places();
+        assert!(signals.iter().any(|s| s.track_z > 0.0 && s.x < STATION_X0));
+        assert!(signals.iter().any(|s| s.track_z > 0.0 && s.x > STATION_X1));
+        assert!(signals.iter().any(|s| s.track_z < 0.0 && s.x > STATION_X1));
+        assert!(signals.iter().any(|s| s.track_z < 0.0 && s.x < STATION_X0));
+    }
+
+    #[test]
+    fn trains_dwell_on_different_clocks_and_the_starter_clears() {
+        let runs = train_runs();
+        let periods: Vec<f32> = runs.iter().map(|run| run_profile(run).period).collect();
+        assert!(
+            (periods[0] - periods[1]).abs() > 2.0,
+            "the two roads should not share a period"
+        );
+        let up = runs.iter().find(|run| run.direction > 0.0).unwrap();
+        let x = train_origin_x(up, 1.0);
+        assert!(
+            (x - up.stop_x).abs() < 0.02,
+            "train should be stopped, at {x}"
+        );
+        let front = x + TRAIN_NOSE;
+        let rear = x - TRAIN_TAIL;
+        let starter = block_signals()
+            .into_iter()
+            .find(|s| s.direction > 0.0 && s.signal_x > STATION_X1)
+            .unwrap();
+        let home = block_signals()
+            .into_iter()
+            .find(|s| s.direction > 0.0 && s.signal_x < STATION_X0 && s.signal_x > -20.0)
+            .unwrap();
+        assert!(
+            !block_occupied(front, rear, starter.signal_x, starter.clear_x, 1.0),
+            "starter should be clear while the train is at the platform"
+        );
+        assert!(block_occupied(
+            front,
+            rear,
+            home.signal_x,
+            home.clear_x,
+            1.0
+        ));
+        // A moment before the stop the train is still moving in.
+        let earlier = train_origin_x(up, -0.4);
+        assert!(earlier < up.stop_x);
     }
 
     #[test]
