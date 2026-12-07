@@ -3,8 +3,8 @@
 use glam::{Mat3, Mat4, Vec3};
 use wasm_bindgen::JsCast;
 use web_sys::{
-    WebGl2RenderingContext as Gl, WebGlBuffer, WebGlFramebuffer, WebGlProgram, WebGlShader,
-    WebGlTexture, WebGlUniformLocation, WebGlVertexArrayObject,
+    HtmlCanvasElement, WebGl2RenderingContext as Gl, WebGlBuffer, WebGlFramebuffer, WebGlProgram,
+    WebGlShader, WebGlTexture, WebGlUniformLocation, WebGlVertexArrayObject,
 };
 
 use crate::geom::MeshData;
@@ -17,6 +17,7 @@ precision highp float;
 layout(location = 0) in vec3 a_pos;
 layout(location = 1) in vec3 a_normal;
 layout(location = 2) in vec3 a_color;
+layout(location = 3) in vec2 a_uv;
 
 uniform mat4 u_mvp;
 uniform mat4 u_model;
@@ -27,12 +28,14 @@ out vec3 v_normal;
 out vec3 v_color;
 out vec3 v_world;
 out vec4 v_shadow_clip;
+out vec2 v_uv;
 
 void main() {
     vec4 world = u_model * vec4(a_pos, 1.0);
     v_world = world.xyz;
     v_normal = u_normal_mat * a_normal;
     v_color = a_color;
+    v_uv = a_uv;
     v_shadow_clip = u_light_vp * world;
     gl_Position = u_mvp * vec4(a_pos, 1.0);
 }
@@ -46,8 +49,10 @@ in vec3 v_normal;
 in vec3 v_color;
 in vec3 v_world;
 in vec4 v_shadow_clip;
+in vec2 v_uv;
 
 uniform sampler2DShadow u_shadow;
+uniform sampler2D u_albedo;
 uniform vec3 u_light_dir;
 uniform vec3 u_camera;
 uniform vec3 u_fog_color;
@@ -55,6 +60,7 @@ uniform vec2 u_shadow_texel;
 uniform float u_mode;
 uniform vec3 u_tint;
 uniform float u_alpha;
+uniform float u_use_tex;
 
 out vec4 frag_color;
 
@@ -100,7 +106,11 @@ void main() {
             vec3 ambient = mix(vec3(0.30, 0.28, 0.20), vec3(0.40, 0.48, 0.52), hemi);
             float vis = shadow_visibility(v_shadow_clip);
             vec3 sun = vec3(1.05, 0.98, 0.86) * ndotl * vis;
-            color = albedo * (ambient + sun);
+            vec3 base = albedo;
+            if (u_use_tex > 0.5) {
+                base = pow(texture(u_albedo, v_uv).rgb, vec3(2.2));
+            }
+            color = base * (ambient + sun);
             vec3 view = normalize(u_camera - v_world);
             float spec = pow(max(dot(n, normalize(l + view)), 0.0), 56.0) * vis;
             color += spec * 0.08 * vec3(1.0, 0.98, 0.94);
@@ -148,6 +158,8 @@ struct ColorProgram {
     shadow_texel: WebGlUniformLocation,
     tint: WebGlUniformLocation,
     alpha: WebGlUniformLocation,
+    albedo: WebGlUniformLocation,
+    use_tex: WebGlUniformLocation,
 }
 
 pub struct Renderer {
@@ -185,8 +197,12 @@ impl Renderer {
             shadow_texel: loc(&gl, &color_program, "u_shadow_texel")?,
             tint: loc(&gl, &color_program, "u_tint")?,
             alpha: loc(&gl, &color_program, "u_alpha")?,
+            albedo: loc(&gl, &color_program, "u_albedo")?,
+            use_tex: loc(&gl, &color_program, "u_use_tex")?,
             program: color_program,
         };
+        gl.uniform1i(Some(&color.albedo), 1);
+        gl.uniform1f(Some(&color.use_tex), 0.0);
         gl.use_program(Some(&depth_program));
         let depth_mvp = loc(&gl, &depth_program, "u_mvp")?;
 
@@ -353,6 +369,8 @@ impl Renderer {
         let texel = 1.0 / SHADOW_SIZE as f32;
         gl.uniform2f(Some(&self.color.shadow_texel), texel, texel);
         gl.uniform1i(Some(&self.color.shadow), 0);
+        gl.uniform1i(Some(&self.color.albedo), 1);
+        gl.uniform1f(Some(&self.color.use_tex), 0.0);
         gl.uniform3f(Some(&self.color.tint), 1.0, 1.0, 1.0);
         gl.uniform1f(Some(&self.color.alpha), 1.0);
         gl.active_texture(Gl::TEXTURE0);
@@ -429,6 +447,125 @@ impl Renderer {
         gl.uniform1f(Some(&self.color.alpha), 1.0);
         gl.depth_mask(true);
         gl.disable(Gl::BLEND);
+    }
+
+    /// Lettering for the nameboards. Lit and shadowed like the rest of the scene.
+    pub fn draw_textured(&self, mesh: &GpuMesh, texture: &WebGlTexture, view_proj: &Mat4) {
+        let gl = &self.gl;
+        gl.active_texture(Gl::TEXTURE1);
+        gl.bind_texture(Gl::TEXTURE_2D, Some(texture));
+        gl.uniform1f(Some(&self.color.use_tex), 1.0);
+        gl.cull_face(Gl::BACK);
+        let model = Mat4::IDENTITY;
+        let mvp = *view_proj * model;
+        let normal = Mat3::IDENTITY;
+        gl.uniform_matrix4fv_with_f32_array(Some(&self.color.mvp), false, &mvp.to_cols_array());
+        gl.uniform_matrix4fv_with_f32_array(Some(&self.color.model), false, &model.to_cols_array());
+        gl.uniform_matrix3fv_with_f32_array(
+            Some(&self.color.normal_mat),
+            false,
+            &normal.to_cols_array(),
+        );
+        gl.uniform1f(Some(&self.color.mode), 0.0);
+        gl.bind_vertex_array(Some(&mesh.vao));
+        gl.draw_elements_with_i32(Gl::TRIANGLES, mesh.index_count, Gl::UNSIGNED_INT, 0);
+        gl.uniform1f(Some(&self.color.use_tex), 0.0);
+        gl.active_texture(Gl::TEXTURE0);
+    }
+
+    pub fn upload_canvas_texture(
+        &self,
+        canvas: &HtmlCanvasElement,
+    ) -> Result<WebGlTexture, wasm_bindgen::JsValue> {
+        let gl = &self.gl;
+        let texture = gl
+            .create_texture()
+            .ok_or_else(|| wasm_bindgen::JsValue::from_str("could not create nameboard texture"))?;
+        gl.active_texture(Gl::TEXTURE1);
+        gl.bind_texture(Gl::TEXTURE_2D, Some(&texture));
+        // Canvas origin is top-left; flip so v = 0 is the bottom of the board.
+        gl.pixel_storei(Gl::UNPACK_FLIP_Y_WEBGL, 1);
+        gl.tex_image_2d_with_u32_and_u32_and_html_canvas_element(
+            Gl::TEXTURE_2D,
+            0,
+            Gl::RGBA as i32,
+            Gl::RGBA,
+            Gl::UNSIGNED_BYTE,
+            canvas,
+        )?;
+        gl.pixel_storei(Gl::UNPACK_FLIP_Y_WEBGL, 0);
+        gl.tex_parameteri(
+            Gl::TEXTURE_2D,
+            Gl::TEXTURE_MIN_FILTER,
+            Gl::LINEAR_MIPMAP_LINEAR as i32,
+        );
+        gl.tex_parameteri(Gl::TEXTURE_2D, Gl::TEXTURE_MAG_FILTER, Gl::LINEAR as i32);
+        gl.tex_parameteri(Gl::TEXTURE_2D, Gl::TEXTURE_WRAP_S, Gl::CLAMP_TO_EDGE as i32);
+        gl.tex_parameteri(Gl::TEXTURE_2D, Gl::TEXTURE_WRAP_T, Gl::CLAMP_TO_EDGE as i32);
+        gl.generate_mipmap(Gl::TEXTURE_2D);
+        if gl
+            .get_extension("EXT_texture_filter_anisotropic")
+            .ok()
+            .flatten()
+            .is_some()
+        {
+            let max = gl
+                .get_parameter(0x84FF)
+                .ok()
+                .and_then(|value| value.as_f64())
+                .unwrap_or(1.0)
+                .min(8.0) as f32;
+            gl.tex_parameterf(Gl::TEXTURE_2D, 0x84FE, max);
+        }
+        gl.bind_texture(Gl::TEXTURE_2D, None);
+        gl.active_texture(Gl::TEXTURE0);
+        Ok(texture)
+    }
+
+    /// A mesh whose vertices are position, normal, uv (8 floats). Used for the
+    /// lettered face only.
+    pub fn upload_uv(
+        &self,
+        vertices: &[f32],
+        indices: &[u32],
+    ) -> Result<GpuMesh, wasm_bindgen::JsValue> {
+        let gl = &self.gl;
+        let vao = gl
+            .create_vertex_array()
+            .ok_or_else(|| wasm_bindgen::JsValue::from_str("could not create vertex array"))?;
+        let vbo = gl
+            .create_buffer()
+            .ok_or_else(|| wasm_bindgen::JsValue::from_str("could not create vertex buffer"))?;
+        let ibo = gl
+            .create_buffer()
+            .ok_or_else(|| wasm_bindgen::JsValue::from_str("could not create index buffer"))?;
+        gl.bind_vertex_array(Some(&vao));
+        gl.bind_buffer(Gl::ARRAY_BUFFER, Some(&vbo));
+        let data = js_sys::Float32Array::new_with_length(vertices.len() as u32);
+        data.copy_from(vertices);
+        gl.buffer_data_with_array_buffer_view(Gl::ARRAY_BUFFER, &data, Gl::STATIC_DRAW);
+        gl.bind_buffer(Gl::ELEMENT_ARRAY_BUFFER, Some(&ibo));
+        let index_data = js_sys::Uint32Array::new_with_length(indices.len() as u32);
+        index_data.copy_from(indices);
+        gl.buffer_data_with_array_buffer_view(
+            Gl::ELEMENT_ARRAY_BUFFER,
+            &index_data,
+            Gl::STATIC_DRAW,
+        );
+        let stride = 8 * 4;
+        gl.enable_vertex_attrib_array(0);
+        gl.vertex_attrib_pointer_with_i32(0, 3, Gl::FLOAT, false, stride, 0);
+        gl.enable_vertex_attrib_array(1);
+        gl.vertex_attrib_pointer_with_i32(1, 3, Gl::FLOAT, false, stride, 12);
+        gl.enable_vertex_attrib_array(3);
+        gl.vertex_attrib_pointer_with_i32(3, 2, Gl::FLOAT, false, stride, 24);
+        gl.bind_vertex_array(None);
+        let _keep: (WebGlBuffer, WebGlBuffer) = (vbo, ibo);
+        std::mem::forget(_keep);
+        Ok(GpuMesh {
+            vao,
+            index_count: indices.len() as i32,
+        })
     }
 }
 

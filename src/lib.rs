@@ -14,25 +14,32 @@ use glam::{Mat4, Vec3};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 use web_sys::{
-    AddEventListenerOptions, Element, EventTarget, HtmlCanvasElement, HtmlElement, KeyboardEvent,
-    Node, PointerEvent, WebGl2RenderingContext, WheelEvent,
+    AddEventListenerOptions, CanvasRenderingContext2d, Element, Event, EventTarget,
+    HtmlCanvasElement, HtmlElement, KeyboardEvent, Node, PointerEvent, WebGl2RenderingContext,
+    WebGlTexture, WheelEvent,
 };
 
 use crate::geom::MeshBuilder;
 use crate::gpu::{FrameUniforms, GpuMesh, Renderer};
 use crate::scene::{
-    block_occupied, block_signals, distance_travelled, freight_lap, wagon_offset, wagon_order,
-    Service, SmokePuff, Traffic, TrainAsset, WheelSpec, FOG_COLOR,
+    block_occupied, block_signals, cycle_offset, distance_travelled, freight_lap, nameboard_faces,
+    wagon_offset, wagon_order, Service, SmokePuff, Traffic, TrainAsset, WheelSpec, FOG_COLOR,
+    NAMEBOARD_H, NAMEBOARD_W, SIM_CYCLE,
 };
 
 const MODE_LIT: f32 = 0.0;
 const MODE_UNLIT: f32 = 1.0;
 const MODE_SKY: f32 = 2.0;
+const ZOOM_MIN: f32 = 9.0;
+const ZOOM_MAX: f32 = 72.0;
 
 struct Input {
     dragging: bool,
     last_x: f32,
     last_y: f32,
+    /// Active pointers: id, client x, client y. Two of them pinch to zoom.
+    pointers: Vec<(i32, f32, f32)>,
+    pinch_span: f32,
     yaw: f32,
     pitch: f32,
     distance: f32,
@@ -70,6 +77,8 @@ struct App {
     wheel: GpuMesh,
     puff: GpuMesh,
     lamp: GpuMesh,
+    nameboard: GpuMesh,
+    name_tex: WebGlTexture,
     trains: Vec<Train>,
     traffic: Traffic,
     input: Rc<RefCell<Input>>,
@@ -77,6 +86,9 @@ struct App {
     freeze: bool,
     light_dir: Vec3,
     ready: bool,
+    /// When set, `elapsed` is the wall clock folded into `SIM_CYCLE`.
+    /// A `t=` query locks the scene to that offset instead.
+    follow_clock: bool,
 }
 
 #[wasm_bindgen(start)]
@@ -124,6 +136,9 @@ fn boot() -> Result<(), JsValue> {
     }
 
     let query = page_query();
+    // `t=` pins a screenshot or a test. Otherwise the scene follows the clock.
+    let follow_clock = query.time.is_none() && !query.freeze;
+    let initial = query.time.unwrap_or_else(wall_clock_time);
     let reduced_motion = window
         .match_media("(prefers-reduced-motion: reduce)")
         .ok()
@@ -134,20 +149,26 @@ fn boot() -> Result<(), JsValue> {
         dragging: false,
         last_x: 0.0,
         last_y: 0.0,
+        pointers: Vec::new(),
+        pinch_span: 0.0,
         yaw: query.yaw.unwrap_or(0.18),
         pitch: query.pitch.unwrap_or(0.30),
         distance: query.distance.unwrap_or(34.0),
-        auto_yaw: if reduced_motion {
-            0.0
-        } else {
-            query.time * 0.045
-        },
+        auto_yaw: if reduced_motion { 0.0 } else { initial * 0.045 },
         reduced_motion,
         target: query.target.unwrap_or(Vec3::new(-2.4, 2.2, -2.6)),
     }));
     bind_pointer(&canvas, &input)?;
+    bind_ios_gestures()?;
     let html: &HtmlElement = canvas.unchecked_ref();
     html.style().set_property("cursor", "grab")?;
+    let nameboard = nameboard_mesh(&renderer)?;
+    let name_tex = renderer.upload_canvas_texture(&bake_nameboard()?)?;
+
+    // Integrate from the start of this cycle so smoke, freight, and signals
+    // already match the clock on the first frame.
+    let mut traffic = Traffic::new();
+    traffic.advance_to(initial);
 
     let app = App {
         canvas,
@@ -159,13 +180,16 @@ fn boot() -> Result<(), JsValue> {
         wheel,
         puff,
         lamp,
+        nameboard,
+        name_tex,
         trains,
-        traffic: Traffic::new(),
+        traffic,
         input,
-        elapsed: query.time,
+        elapsed: initial,
         freeze: query.freeze,
         light_dir: Vec3::new(-0.48, 0.74, 0.42).normalize(),
         ready: false,
+        follow_clock,
     };
     start_loop(app);
     Ok(())
@@ -226,10 +250,17 @@ fn start_loop(mut app: App) {
 impl App {
     fn frame(&mut self, dt: f32) {
         if !self.freeze {
-            self.elapsed += dt;
+            if self.follow_clock {
+                // Background tabs skip frames. Taking the clock, rather than
+                // the clamped frame delta, puts the scene back where a page
+                // that stayed open would be, including across the cycle wrap.
+                self.elapsed = wall_clock_time();
+            } else {
+                self.elapsed += dt;
+            }
             let paused = {
                 let input = self.input.borrow();
-                input.dragging || input.reduced_motion
+                input.dragging || input.pinch_span > 0.0 || input.reduced_motion
             };
             if !paused {
                 self.input.borrow_mut().auto_yaw += dt * 0.045;
@@ -245,6 +276,25 @@ impl App {
 
         let (eye, view_proj) = {
             let input = self.input.borrow();
+            let _ = self
+                .canvas
+                .set_attribute("data-distance", &format!("{:.3}", input.distance));
+            let _ = self
+                .canvas
+                .set_attribute("data-time", &format!("{:.4}", self.traffic.time()));
+            let _ = self.canvas.set_attribute(
+                "data-trains",
+                &format!(
+                    "{:.3},{:.3},{:.3},{:.3}",
+                    self.traffic.origin(0, Service::Passenger),
+                    self.traffic.origin(1, Service::Passenger),
+                    self.traffic.origin(0, Service::Freight),
+                    self.traffic.origin(1, Service::Freight),
+                ),
+            );
+            let _ = self
+                .canvas
+                .set_attribute("data-cycle", &format!("{:.0}", SIM_CYCLE));
             camera(
                 input.yaw + input.auto_yaw,
                 input.pitch,
@@ -305,6 +355,10 @@ impl App {
         }
         draw(&self.ground, Mat4::IDENTITY, MODE_LIT, false);
         draw(&self.props, Mat4::IDENTITY, MODE_LIT, true);
+        if !shadow {
+            self.renderer
+                .draw_textured(&self.nameboard, &self.name_tex, &uniforms.view_proj);
+        }
 
         let sim_time = self.traffic.time();
         for train in &self.trains {
@@ -479,11 +533,23 @@ fn bind_pointer(canvas: &HtmlCanvasElement, input: &Rc<RefCell<Input>>) -> Resul
             return;
         }
         let mut input = input_down.borrow_mut();
-        input.dragging = true;
-        input.last_x = event.client_x() as f32;
-        input.last_y = event.client_y() as f32;
+        let id = event.pointer_id();
+        let x = event.client_x() as f32;
+        let y = event.client_y() as f32;
+        if !input.pointers.iter().any(|pointer| pointer.0 == id) {
+            input.pointers.push((id, x, y));
+        }
+        if input.pointers.len() >= 2 {
+            input.dragging = false;
+            input.pinch_span = pointer_span(&input.pointers);
+        } else {
+            input.dragging = true;
+            input.last_x = x;
+            input.last_y = y;
+            input.pinch_span = 0.0;
+        }
         let element: &Element = canvas_down.unchecked_ref();
-        let _ = element.set_pointer_capture(event.pointer_id());
+        let _ = element.set_pointer_capture(id);
         event.prevent_default();
         let html: &HtmlElement = canvas_down.unchecked_ref();
         let _ = html.style().set_property("cursor", "grabbing");
@@ -495,11 +561,29 @@ fn bind_pointer(canvas: &HtmlCanvasElement, input: &Rc<RefCell<Input>>) -> Resul
     let move_event =
         Closure::<dyn FnMut(PointerEvent)>::wrap(Box::new(move |event: PointerEvent| {
             let mut input = input_move.borrow_mut();
+            let id = event.pointer_id();
+            let x = event.client_x() as f32;
+            let y = event.client_y() as f32;
+            if let Some(pointer) = input.pointers.iter_mut().find(|pointer| pointer.0 == id) {
+                pointer.1 = x;
+                pointer.2 = y;
+            } else if !input.dragging {
+                return;
+            }
+            if input.pointers.len() >= 2 {
+                let span = pointer_span(&input.pointers);
+                if input.pinch_span > 8.0 && span > 8.0 {
+                    input.distance =
+                        (input.distance * (input.pinch_span / span)).clamp(ZOOM_MIN, ZOOM_MAX);
+                }
+                input.pinch_span = span;
+                input.dragging = false;
+                event.prevent_default();
+                return;
+            }
             if !input.dragging {
                 return;
             }
-            let x = event.client_x() as f32;
-            let y = event.client_y() as f32;
             let dx = x - input.last_x;
             let dy = y - input.last_y;
             input.last_x = x;
@@ -513,10 +597,24 @@ fn bind_pointer(canvas: &HtmlCanvasElement, input: &Rc<RefCell<Input>>) -> Resul
 
     let input_up = input.clone();
     let canvas_up = canvas.clone();
-    let up = Closure::<dyn FnMut(PointerEvent)>::wrap(Box::new(move |_event: PointerEvent| {
-        input_up.borrow_mut().dragging = false;
-        let html: &HtmlElement = canvas_up.unchecked_ref();
-        let _ = html.style().set_property("cursor", "grab");
+    let up = Closure::<dyn FnMut(PointerEvent)>::wrap(Box::new(move |event: PointerEvent| {
+        let mut input = input_up.borrow_mut();
+        let id = event.pointer_id();
+        input.pointers.retain(|pointer| pointer.0 != id);
+        if input.pointers.len() >= 2 {
+            input.pinch_span = pointer_span(&input.pointers);
+            input.dragging = false;
+        } else if let Some(&(_, x, y)) = input.pointers.first() {
+            input.dragging = true;
+            input.last_x = x;
+            input.last_y = y;
+            input.pinch_span = 0.0;
+        } else {
+            input.dragging = false;
+            input.pinch_span = 0.0;
+            let html: &HtmlElement = canvas_up.unchecked_ref();
+            let _ = html.style().set_property("cursor", "grab");
+        }
     }));
     target.add_event_listener_with_callback("pointerup", up.as_ref().unchecked_ref())?;
     target.add_event_listener_with_callback("pointercancel", up.as_ref().unchecked_ref())?;
@@ -525,8 +623,13 @@ fn bind_pointer(canvas: &HtmlCanvasElement, input: &Rc<RefCell<Input>>) -> Resul
     let input_wheel = input.clone();
     let wheel = Closure::<dyn FnMut(WheelEvent)>::wrap(Box::new(move |event: WheelEvent| {
         let mut input = input_wheel.borrow_mut();
-        let factor = 1.0 + (event.delta_y() as f32) * 0.001;
-        input.distance = (input.distance * factor.clamp(0.85, 1.15)).clamp(16.0, 62.0);
+        let mut dy = event.delta_y() as f32;
+        // Trackpad pinch arrives as a wheel event with ctrlKey and a small delta.
+        if event.ctrl_key() {
+            dy *= 16.0;
+        }
+        let factor = (1.0 + dy * 0.0015).clamp(0.82, 1.22);
+        input.distance = (input.distance * factor).clamp(ZOOM_MIN, ZOOM_MAX);
         event.prevent_default();
     }));
     let passive = AddEventListenerOptions::new();
@@ -546,8 +649,8 @@ fn bind_pointer(canvas: &HtmlCanvasElement, input: &Rc<RefCell<Input>>) -> Resul
             "ArrowRight" => input.yaw += 0.08,
             "ArrowUp" => input.pitch = (input.pitch - 0.04).clamp(0.18, 0.95),
             "ArrowDown" => input.pitch = (input.pitch + 0.04).clamp(0.18, 0.95),
-            "-" | "_" => input.distance = (input.distance + 1.5).min(62.0),
-            "+" | "=" => input.distance = (input.distance - 1.5).max(16.0),
+            "-" | "_" => input.distance = (input.distance + 1.5).min(ZOOM_MAX),
+            "+" | "=" => input.distance = (input.distance - 1.5).max(ZOOM_MIN),
             _ => return,
         }
         event.prevent_default();
@@ -559,8 +662,103 @@ fn bind_pointer(canvas: &HtmlCanvasElement, input: &Rc<RefCell<Input>>) -> Resul
     Ok(())
 }
 
+fn pointer_span(pointers: &[(i32, f32, f32)]) -> f32 {
+    if pointers.len() < 2 {
+        return 0.0;
+    }
+    let dx = pointers[1].1 - pointers[0].1;
+    let dy = pointers[1].2 - pointers[0].2;
+    dx.hypot(dy)
+}
+
+fn bind_ios_gestures() -> Result<(), JsValue> {
+    let window = web_sys::window().unwrap();
+    let target: &EventTarget = window.unchecked_ref();
+    let prevent = Closure::<dyn FnMut(Event)>::wrap(Box::new(|event: Event| {
+        event.prevent_default();
+    }));
+    let opts = AddEventListenerOptions::new();
+    opts.set_passive(false);
+    opts.set_capture(true);
+    target.add_event_listener_with_callback_and_add_event_listener_options(
+        "gesturestart",
+        prevent.as_ref().unchecked_ref(),
+        &opts,
+    )?;
+    target.add_event_listener_with_callback_and_add_event_listener_options(
+        "gesturechange",
+        prevent.as_ref().unchecked_ref(),
+        &opts,
+    )?;
+    prevent.forget();
+    Ok(())
+}
+
+fn bake_nameboard() -> Result<HtmlCanvasElement, JsValue> {
+    let document = web_sys::window()
+        .and_then(|window| window.document())
+        .ok_or_else(|| JsValue::from_str("no document"))?;
+    let canvas: HtmlCanvasElement = document.create_element("canvas")?.dyn_into()?;
+    let width = 2048u32;
+    let height = ((width as f32) * NAMEBOARD_H / NAMEBOARD_W).round() as u32;
+    canvas.set_width(width);
+    canvas.set_height(height);
+    let ctx: CanvasRenderingContext2d = canvas
+        .get_context("2d")?
+        .ok_or_else(|| JsValue::from_str("no 2d context"))?
+        .dyn_into()?;
+    let w = width as f64;
+    let h = height as f64;
+    let border = h * 0.09;
+    ctx.set_fill_style_str("#F4F1E6");
+    ctx.fill_rect(0.0, 0.0, w, h);
+    ctx.set_fill_style_str("#1F5E3A");
+    ctx.fill_rect(border, border, w - border * 2.0, h - border * 2.0);
+    let font_px = (h * 0.50).round() as i32;
+    ctx.set_font(&format!(
+        "bold {font_px}px \"Gill Sans\", \"Gill Sans MT\", Calibri, \"Helvetica Neue\", Arial, sans-serif"
+    ));
+    ctx.set_fill_style_str("#F7F6F2");
+    ctx.set_text_align("center");
+    ctx.set_text_baseline("middle");
+    let _ = js_sys::Reflect::set(
+        ctx.as_ref(),
+        &JsValue::from_str("letterSpacing"),
+        &JsValue::from_str("0.14em"),
+    );
+    ctx.fill_text("BARNES", w * 0.5, h * 0.52)?;
+    Ok(canvas)
+}
+
+fn nameboard_mesh(renderer: &Renderer) -> Result<GpuMesh, JsValue> {
+    let mut vertices = Vec::new();
+    let mut indices = Vec::new();
+    for board in nameboard_faces() {
+        let normal = Vec3::new(0.0, 0.0, board.face);
+        let right = Vec3::new(board.face, 0.0, 0.0);
+        let center = board.center + normal * (0.055 * 0.5 + 0.008);
+        let hw = NAMEBOARD_W * 0.5;
+        let hh = NAMEBOARD_H * 0.5;
+        let corners = [
+            (center - right * hw - Vec3::Y * hh, 0.0_f32, 0.0_f32),
+            (center + right * hw - Vec3::Y * hh, 1.0, 0.0),
+            (center + right * hw + Vec3::Y * hh, 1.0, 1.0),
+            (center - right * hw + Vec3::Y * hh, 0.0, 1.0),
+        ];
+        let base = (vertices.len() / 8) as u32;
+        for (point, u, v) in corners {
+            vertices.extend_from_slice(&[
+                point.x, point.y, point.z, normal.x, normal.y, normal.z, u, v,
+            ]);
+        }
+        indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+    renderer.upload_uv(&vertices, &indices)
+}
+
 struct PageQuery {
-    time: f32,
+    /// Set by `t=`. Absent means the wall clock drives the simulation.
+    time: Option<f32>,
     freeze: bool,
     target: Option<Vec3>,
     yaw: Option<f32>,
@@ -568,12 +766,16 @@ struct PageQuery {
     distance: Option<f32>,
 }
 
+fn wall_clock_time() -> f32 {
+    cycle_offset(js_sys::Date::now() / 1000.0)
+}
+
 fn page_query() -> PageQuery {
     let search = web_sys::window()
         .and_then(|window| window.location().search().ok())
         .unwrap_or_default();
     let mut query = PageQuery {
-        time: 0.0,
+        time: None,
         freeze: false,
         target: None,
         yaw: None,
@@ -586,7 +788,7 @@ fn page_query() -> PageQuery {
     for pair in search.trim_start_matches('?').split('&') {
         if let Some(value) = pair.strip_prefix("t=") {
             if let Ok(parsed) = value.parse::<f32>() {
-                query.time = parsed.max(0.0);
+                query.time = Some(parsed.max(0.0));
             }
         } else if pair == "freeze" || pair == "freeze=1" {
             query.freeze = true;

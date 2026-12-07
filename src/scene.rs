@@ -19,6 +19,30 @@ const TRACK_MAX: f32 = 140.0;
 /// in the fog.
 pub const LOOP_SPAN: f32 = 240.0;
 
+/// The simulation repeats on this period, measured from the Unix epoch.
+/// On load the stateful traffic and smoke are integrated from the start of
+/// the current cycle up to "now", in fixed steps, so a refresh or a second
+/// tab shows the same trains, signals, wagon order, and smoke.
+pub const SIM_CYCLE: f32 = 360.0;
+
+/// Fold seconds since the Unix epoch into `[0, SIM_CYCLE)`.
+pub fn cycle_offset(unix_seconds: f64) -> f32 {
+    let cycle = SIM_CYCLE as f64;
+    if !unix_seconds.is_finite() {
+        return 0.0;
+    }
+    let wrapped = unix_seconds.rem_euclid(cycle);
+    if !wrapped.is_finite() {
+        return 0.0;
+    }
+    let offset = (wrapped as f32).clamp(0.0, SIM_CYCLE);
+    if offset >= SIM_CYCLE {
+        0.0
+    } else {
+        offset
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct WheelSpec {
     pub local: Vec3,
@@ -656,8 +680,7 @@ fn add_station(mesh: &mut MeshBuilder) {
         iron,
         1.0,
     );
-    // Running-in board near the east end, lettered face toward the rails.
-    add_nameboard(mesh, 4.6, inner_z - 1.35, 1.0);
+    add_nameboards(mesh);
 
     add_footbridge(mesh, iron, stone, coping, slate);
 }
@@ -712,131 +735,51 @@ fn add_sawtooth_valance(
     }
 }
 
-/// `look_z` is +1 when sitters face +Z and -1 when they face -Z. The back is
-/// on the opposite side, toward the outer edge of the platform.
-/// Southern Region running-in board: white "BARNES" on green, raised frame,
-/// two posts. `face` is +1 when the lettered side points toward +Z.
-fn add_nameboard(mesh: &mut MeshBuilder, center_x: f32, center_z: f32, face: f32) {
-    let green = [31.0 / 255.0, 94.0 / 255.0, 58.0 / 255.0];
-    let white = [0.97, 0.97, 0.95];
-    let edge = [0.93, 0.91, 0.86];
-    let post = [0.10, 0.11, 0.12];
-    let platform_top = 0.62;
-    let length = 4.2;
-    let height = 0.62;
-    // Centre about 1.7 m above the platform, clear of the canopy valance.
-    let y = platform_top + 1.72;
-    let panel_z = center_z - face * 0.012;
-    mesh.add_box(
-        Vec3::new(center_x, y, panel_z),
-        Vec3::new(length, height, 0.055),
-        green,
-    );
-    // Frame sits proud of the green face, so the two surfaces are not coplanar.
-    let frame_z = center_z + face * 0.028;
-    let ft = 0.055;
-    mesh.add_box(
-        Vec3::new(center_x, y + height * 0.5 - ft * 0.35, frame_z),
-        Vec3::new(length + 0.05, ft, 0.032),
-        edge,
-    );
-    mesh.add_box(
-        Vec3::new(center_x, y - height * 0.5 + ft * 0.35, frame_z),
-        Vec3::new(length + 0.05, ft, 0.032),
-        edge,
-    );
-    mesh.add_box(
-        Vec3::new(center_x - length * 0.5 + ft * 0.35, y, frame_z),
-        Vec3::new(ft, height - ft, 0.032),
-        edge,
-    );
-    mesh.add_box(
-        Vec3::new(center_x + length * 0.5 - ft * 0.35, y, frame_z),
-        Vec3::new(ft, height - ft, 0.032),
-        edge,
-    );
-    let board_bottom = y - height * 0.5;
-    for sx in [-length * 0.36, length * 0.36] {
-        let post_top = board_bottom + 0.03;
-        mesh.add_box(
-            Vec3::new(center_x + sx, (platform_top + post_top) * 0.5, center_z),
-            Vec3::new(0.09, post_top - platform_top, 0.09),
-            post,
-        );
-    }
+/// A running-in board. The lettered face is a textured quad drawn separately;
+/// this mesh is the plain body and the posts, so the back stays unlettered.
+/// `face` is +1 when that face points toward +Z.
+pub struct NameboardFace {
+    pub center: Vec3,
+    /// +1 toward +Z, -1 toward -Z.
+    pub face: f32,
+}
 
-    // Reader's right. Facing +Z (looked at from +Z), right is +X.
-    let right = Vec3::new(face, 0.0, 0.0);
-    let normal = Vec3::new(0.0, 0.0, face);
-    let letter_w = 0.48;
-    let gap = 0.09;
-    let count = 6.0;
-    let text_w = count * letter_w + (count - 1.0) * gap;
-    let origin_x = -text_w * 0.5 + letter_w * 0.5;
-    for (i, ch) in ['B', 'A', 'R', 'N', 'E', 'S'].into_iter().enumerate() {
-        let along = origin_x + i as f32 * (letter_w + gap);
-        let origin = Vec3::new(center_x, y, center_z) + right * along;
-        add_station_letter(mesh, origin, right, normal, ch, letter_w, 0.44, white);
+pub const NAMEBOARD_W: f32 = 4.2;
+pub const NAMEBOARD_H: f32 = 0.62;
+
+pub fn nameboard_faces() -> [NameboardFace; 2] {
+    let y = 0.62 + 1.72;
+    [
+        NameboardFace {
+            center: Vec3::new(4.6, y, TRACK_Z[1] - 1.45 - 1.35),
+            face: 1.0,
+        },
+        NameboardFace {
+            center: Vec3::new(4.6, y, TRACK_Z[0] + 1.45 + 1.45),
+            face: -1.0,
+        },
+    ]
+}
+
+fn add_nameboards(mesh: &mut MeshBuilder) {
+    for board in nameboard_faces() {
+        add_nameboard(mesh, board.center);
     }
 }
 
-fn add_station_letter(
-    mesh: &mut MeshBuilder,
-    origin: Vec3,
-    right: Vec3,
-    normal: Vec3,
-    ch: char,
-    w: f32,
-    h: f32,
-    color: [f32; 3],
-) {
-    let up = Vec3::Y;
-    let lift = normal * 0.05;
-    let stroke = |mesh: &mut MeshBuilder, x0: f32, y0: f32, x1: f32, y1: f32| {
-        let a = origin + right * (x0 * w) + up * (y0 * h) + lift;
-        let b = origin + right * (x1 * w) + up * (y1 * h) + lift;
-        add_beam(mesh, a, b, 0.032, color);
-    };
-    match ch {
-        'B' => {
-            stroke(mesh, -0.40, -0.48, -0.40, 0.48);
-            stroke(mesh, -0.40, 0.42, 0.22, 0.42);
-            stroke(mesh, -0.40, 0.02, 0.14, 0.02);
-            stroke(mesh, -0.40, -0.42, 0.26, -0.42);
-            stroke(mesh, 0.24, 0.02, 0.24, 0.42);
-            stroke(mesh, 0.30, -0.42, 0.30, 0.02);
-        }
-        'A' => {
-            stroke(mesh, -0.42, -0.48, 0.0, 0.48);
-            stroke(mesh, 0.42, -0.48, 0.0, 0.48);
-            stroke(mesh, -0.20, -0.06, 0.20, -0.06);
-        }
-        'R' => {
-            stroke(mesh, -0.40, -0.48, -0.40, 0.48);
-            stroke(mesh, -0.40, 0.42, 0.18, 0.42);
-            stroke(mesh, -0.40, 0.02, 0.12, 0.02);
-            stroke(mesh, 0.22, 0.02, 0.22, 0.42);
-            stroke(mesh, -0.02, 0.02, 0.42, -0.48);
-        }
-        'N' => {
-            stroke(mesh, -0.38, -0.48, -0.38, 0.48);
-            stroke(mesh, 0.38, -0.48, 0.38, 0.48);
-            stroke(mesh, -0.38, -0.42, 0.38, 0.42);
-        }
-        'E' => {
-            stroke(mesh, -0.40, -0.48, -0.40, 0.48);
-            stroke(mesh, -0.40, 0.42, 0.40, 0.42);
-            stroke(mesh, -0.40, 0.0, 0.24, 0.0);
-            stroke(mesh, -0.40, -0.42, 0.40, -0.42);
-        }
-        'S' => {
-            stroke(mesh, -0.36, 0.42, 0.38, 0.42);
-            stroke(mesh, -0.36, 0.0, -0.36, 0.42);
-            stroke(mesh, -0.36, 0.0, 0.36, 0.0);
-            stroke(mesh, 0.36, -0.42, 0.36, 0.0);
-            stroke(mesh, -0.38, -0.42, 0.36, -0.42);
-        }
-        _ => {}
+fn add_nameboard(mesh: &mut MeshBuilder, center: Vec3) {
+    let green = [31.0 / 255.0, 94.0 / 255.0, 58.0 / 255.0];
+    let post = [0.10, 0.11, 0.12];
+    let platform_top = 0.62;
+    mesh.add_box(center, Vec3::new(NAMEBOARD_W, NAMEBOARD_H, 0.055), green);
+    let board_bottom = center.y - NAMEBOARD_H * 0.5;
+    for sx in [-NAMEBOARD_W * 0.36, NAMEBOARD_W * 0.36] {
+        let post_top = board_bottom + 0.03;
+        mesh.add_box(
+            Vec3::new(center.x + sx, (platform_top + post_top) * 0.5, center.z),
+            Vec3::new(0.09, post_top - platform_top, 0.09),
+            post,
+        );
     }
 }
 
@@ -1071,8 +1014,6 @@ fn add_footbridge(
         Vec3::new(0.36, 0.06, 0.36),
         iron,
     );
-    // The near platform's board faces back toward its own rails.
-    add_nameboard(mesh, 4.6, near_inner + 1.45, -1.0);
 }
 
 fn add_brick_pier(
@@ -2812,6 +2753,33 @@ mod tests {
     }
 
     #[test]
+    fn nameboard_faces_read_left_to_right_from_each_side() {
+        let faces = nameboard_faces();
+        assert_eq!(faces.len(), 2);
+        assert!(faces[0].face > 0.0 && faces[1].face < 0.0);
+        for board in &faces {
+            let right = Vec3::new(board.face, 0.0, 0.0);
+            let normal = Vec3::new(0.0, 0.0, board.face);
+            // Viewer's right crossed with up points out of the lettered face,
+            // so a quad built along `right` is not mirrored on either platform.
+            assert!(
+                right.cross(Vec3::Y).dot(normal) > 0.9,
+                "face {} should present an unmirrored front",
+                board.face
+            );
+            let half_w = NAMEBOARD_W * 0.5;
+            let center = board.center + normal * 0.04;
+            let left = center - right * half_w;
+            let right_pt = center + right * half_w;
+            assert!((right_pt - left).dot(right) > 1.0);
+            assert!(right_pt.y == left.y);
+        }
+        // One board on each side of the railway, clear of the rails.
+        assert!(faces[0].center.z < TRACK_Z[1] - 1.0);
+        assert!(faces[1].center.z > TRACK_Z[0] + 1.0);
+    }
+
+    #[test]
     fn ground_faces_upward() {
         let world = build_world();
         let mesh = &world.ground;
@@ -3290,6 +3258,71 @@ mod tests {
             passed[0].is_some() && passed[1].is_some(),
             "both freights should run through the halt: {passed:?}"
         );
+    }
+
+    #[test]
+    fn wall_clock_cycle_fast_forward_matches_bit_for_bit() {
+        assert!((cycle_offset(0.0) - 0.0).abs() < 1e-6);
+        assert!((cycle_offset(SIM_CYCLE as f64) - 0.0).abs() < 1e-4);
+        assert!((cycle_offset(-0.5) - (SIM_CYCLE - 0.5)).abs() < 1e-3);
+        let folded = cycle_offset(1_000.5);
+        assert!(
+            (folded - 280.5).abs() < 1e-3,
+            "1000.5 mod 360, got {folded}"
+        );
+        let huge = cycle_offset(1_766_000_000.25);
+        assert!(huge >= 0.0 && huge < SIM_CYCLE);
+
+        let sample = 137.2;
+        let mut once = Traffic::new();
+        let mut twice = Traffic::new();
+        once.advance_to(sample);
+        twice.advance_to(sample);
+        assert!((once.time() - sample).abs() < 1e-4);
+        assert_same_traffic(&once, &twice);
+
+        // Stepping the clock the way a live page does, including a cycle
+        // wrap, lands on the same state as integrating straight to that offset.
+        let mut live = Traffic::new();
+        live.advance_to(SIM_CYCLE - 1.25);
+        live.advance_to(sample);
+        let mut fresh = Traffic::new();
+        fresh.advance_to(sample);
+        assert_same_traffic(&live, &fresh);
+
+        let mut warmed = Traffic::new();
+        warmed.advance_to(20.0);
+        assert!(
+            warmed.smoke_puffs().len() >= 4,
+            "fast-forward should leave a smoke trail, not an empty sky"
+        );
+    }
+
+    fn assert_same_traffic(a: &Traffic, b: &Traffic) {
+        for road in 0..2 {
+            for service in [Service::Passenger, Service::Freight] {
+                let dx = a.origin(road, service) - b.origin(road, service);
+                assert!(
+                    dx.abs() < 1e-3,
+                    "origin mismatch road {road} {service:?}: {dx}"
+                );
+            }
+            let travelled = a.freight_travelled(road) - b.freight_travelled(road);
+            assert!(
+                travelled.abs() < 1e-3,
+                "freight distance mismatch {travelled}"
+            );
+            let lap_a = freight_lap(a.freight_travelled(road));
+            let lap_b = freight_lap(b.freight_travelled(road));
+            assert_eq!(wagon_order(road, lap_a), wagon_order(road, lap_b));
+        }
+        let pa = a.smoke_puffs();
+        let pb = b.smoke_puffs();
+        assert_eq!(pa.len(), pb.len(), "smoke puff count");
+        for (puff_a, puff_b) in pa.iter().zip(pb.iter()) {
+            assert!((puff_a.position - puff_b.position).length() < 1e-3);
+            assert!((puff_a.age - puff_b.age).abs() < 1e-3);
+        }
     }
 }
 

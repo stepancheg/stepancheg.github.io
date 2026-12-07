@@ -2,7 +2,10 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover"
+    />
     <title>Stepan Koltsov</title>
     <meta
       name="description"
@@ -71,7 +74,9 @@
       }
       @media (max-width: 640px) {
         .hint {
-          display: none;
+          left: 12px;
+          right: 12px;
+          font-size: 11px;
         }
       }
     </style>
@@ -79,7 +84,7 @@
   <body>
     <canvas id="scene" aria-label="Animated countryside with passenger and freight trains"></canvas>
     <p id="loading">Loading the countryside…</p>
-    <p class="hint">drag to look around</p>
+    <p class="hint">drag to look around · pinch or scroll to zoom</p>
     <noscript>This page needs JavaScript to run its WebAssembly demo.</noscript>
     <script type="module">
       import init from "./pkg/countryside.js";
