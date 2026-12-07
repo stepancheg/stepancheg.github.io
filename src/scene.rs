@@ -778,6 +778,52 @@ fn add_footbridge(
         iron,
     );
 
+    // Brick piers carry the landings and the ends of the span. A central
+    // pier stands in the wide gap between the roads, clear of both trains.
+    let brick = [0.52, 0.24, 0.18];
+    let cap = [0.84, 0.82, 0.76];
+    let deck_bottom = deck_y - 0.06;
+    let platform_top = 0.62;
+    for z in [far_z, near_z] {
+        for sx in [-0.82_f32, 0.82] {
+            for sz in [-0.58_f32, 0.58] {
+                add_brick_pier(
+                    mesh,
+                    BRIDGE_X + sx,
+                    z + sz,
+                    platform_top,
+                    deck_bottom,
+                    brick,
+                    cap,
+                    iron,
+                );
+            }
+        }
+    }
+    add_brick_pier(mesh, BRIDGE_X, 0.0, 0.0, deck_bottom, brick, cap, iron);
+
+    // Stringers rest on a stool at the foot and a pier halfway up the flight.
+    let stringer = (half_w * 2.0 - 0.2) * 0.5 - 0.04;
+    let mid_step = (steps / 2) as f32;
+    for z_center in [far_z, near_z] {
+        for side in [-1.0_f32, 1.0] {
+            let z = z_center + side * stringer;
+            add_brick_pier(
+                mesh,
+                start_x,
+                z,
+                platform_top,
+                platform_top + 0.28,
+                brick,
+                cap,
+                iron,
+            );
+            let x = start_x - mid_step * run;
+            let y_top = platform_top + mid_step * rise + 0.05;
+            add_brick_pier(mesh, x, z, platform_top, y_top, brick, cap, iron);
+        }
+    }
+
     // The opposite platform runs the full length of the station platform.
     // The footbridge landing and stairs already sit on its far end.
     let near_inner = TRACK_Z[0] + 1.45;
@@ -856,6 +902,49 @@ fn add_footbridge(
     mesh.add_box(
         Vec3::new(lamp_x, platform_top + 2.42, lamp_z),
         Vec3::new(0.36, 0.06, 0.36),
+        iron,
+    );
+}
+
+fn add_brick_pier(
+    mesh: &mut MeshBuilder,
+    x: f32,
+    z: f32,
+    y0: f32,
+    y1: f32,
+    brick: [f32; 3],
+    cap: [f32; 3],
+    iron: [f32; 3],
+) {
+    let height = (y1 - y0).max(0.2);
+    let slim = height < 0.6;
+    let shaft = if slim { 0.22 } else { 0.34 };
+    mesh.add_box(
+        Vec3::new(x, y0 + 0.08, z),
+        Vec3::new(shaft + 0.16, 0.16, shaft + 0.16),
+        cap,
+    );
+    mesh.add_box(
+        Vec3::new(x, y0 + 0.08 + (height - 0.28) * 0.5, z),
+        Vec3::new(shaft, (height - 0.28).max(0.08), shaft),
+        brick,
+    );
+    if height > 1.5 {
+        let band_y = y0 + height * 0.55;
+        mesh.add_box(
+            Vec3::new(x, band_y, z),
+            Vec3::new(shaft + 0.08, 0.12, shaft + 0.08),
+            cap,
+        );
+    }
+    mesh.add_box(
+        Vec3::new(x, y1 - 0.08, z),
+        Vec3::new(shaft + 0.18, 0.14, shaft + 0.18),
+        cap,
+    );
+    mesh.add_box(
+        Vec3::new(x, y1 - 0.01, z),
+        Vec3::new(shaft + 0.05, 0.06, shaft + 0.28),
         iron,
     );
 }
@@ -1483,6 +1572,29 @@ mod tests {
         let flight_min_x = BRIDGE_X - LANDING_HALF_X;
         assert!(flight_min_x > STATION_X0);
         assert!(flight_max_x < STATION_X1);
+    }
+
+    #[test]
+    fn footbridge_piers_stay_clear_of_both_trains() {
+        // Piers sit on the platforms and in the wide space between the roads.
+        // A train's body stays within about 0.7 of its track centre.
+        let far_z = TRACK_Z[1] - 3.55;
+        let near_z = TRACK_Z[0] + 3.55;
+        let pier_z = [
+            far_z - 0.58,
+            far_z + 0.58,
+            near_z - 0.58,
+            near_z + 0.58,
+            0.0,
+        ];
+        for z in pier_z {
+            for track in TRACK_Z {
+                assert!(
+                    (z - track).abs() > 1.6,
+                    "pier at z={z} is too close to the road at {track}"
+                );
+            }
+        }
     }
 
     #[test]
