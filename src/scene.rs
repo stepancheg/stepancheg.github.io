@@ -25,6 +25,12 @@ pub struct WheelSpec {
     pub radius: f32,
 }
 
+pub struct WagonAsset {
+    pub mesh: MeshData,
+    pub wheels: Vec<WheelSpec>,
+    pub brake: bool,
+}
+
 pub struct TrainAsset {
     pub mesh: MeshData,
     pub wheels: Vec<WheelSpec>,
@@ -36,6 +42,8 @@ pub struct TrainAsset {
     pub service: Service,
     pub nose: f32,
     pub tail: f32,
+    /// Freight wagons, in catalogue order. The drawn order is shuffled per lap.
+    pub wagons: Vec<WagonAsset>,
 }
 
 pub struct World {
@@ -54,6 +62,7 @@ pub fn build_world() -> World {
     add_tracks(&mut props);
     add_trees_and_flowers(&mut props);
     add_station(&mut props);
+    add_town(&mut props);
     add_signals(&mut props);
 
     let wheel = build_wheel();
@@ -151,7 +160,17 @@ pub fn terrain_height(x: f32, z: f32) -> f32 {
         + (x * 0.07).sin() * (z * 0.06).cos() * 0.16;
     // Keep a level corridor so the rails sit on the ground.
     let corridor = smoothstep(6.2, 13.0, z.abs());
-    hills * corridor
+    // The streets behind the station sit on a level plot. The mask fades
+    // back into the field so there is no cliff at the edge of the town.
+    let town_x = 1.0 - smoothstep(44.0, 58.0, x.abs());
+    let town_near = smoothstep(-13.0, -17.5, z);
+    let town_far = 1.0 - smoothstep(-50.0, -62.0, z);
+    let town = town_x * town_near * town_far;
+    hills * corridor * (1.0 - town)
+}
+
+fn in_town(x: f32, z: f32) -> bool {
+    x.abs() < 58.0 && z < -12.5 && z > -62.0
 }
 
 fn terrain_normal(x: f32, z: f32) -> Vec3 {
@@ -244,7 +263,7 @@ fn add_trees_and_flowers(mesh: &mut MeshBuilder) {
         attempts += 1;
         let x = rng.range(-46.0, 46.0);
         let z = rng.range(-46.0, 46.0);
-        if z.abs() < 7.4 {
+        if z.abs() < 7.4 || in_town(x, z) {
             continue;
         }
         if spots
@@ -260,7 +279,7 @@ fn add_trees_and_flowers(mesh: &mut MeshBuilder) {
     for _ in 0..26 {
         let x = rng.range(-40.0, 40.0);
         let z = rng.range(-40.0, 40.0);
-        if z.abs() < 6.6 || z.abs() > 16.0 {
+        if z.abs() < 6.6 || z.abs() > 16.0 || in_town(x, z) {
             continue;
         }
         add_bush(mesh, &mut rng, x, z);
@@ -269,7 +288,7 @@ fn add_trees_and_flowers(mesh: &mut MeshBuilder) {
     for _ in 0..90 {
         let x = rng.range(-38.0, 38.0);
         let z = rng.range(-38.0, 38.0);
-        if on_track_bed(z) {
+        if on_track_bed(z) || in_town(x, z) {
             continue;
         }
         add_flower(mesh, &mut rng, x, z);
@@ -278,7 +297,7 @@ fn add_trees_and_flowers(mesh: &mut MeshBuilder) {
     for _ in 0..12 {
         let x = rng.range(-34.0, 34.0);
         let z = rng.range(-34.0, 34.0);
-        if z.abs() < 7.2 {
+        if z.abs() < 7.2 || in_town(x, z) {
             continue;
         }
         let y = terrain_height(x, z);
@@ -391,7 +410,9 @@ const BRIDGE_X: f32 = -12.3;
 const LANDING_HALF_X: f32 = 1.15;
 const FLIGHT_STEPS: i32 = 9;
 const FLIGHT_RUN: f32 = 0.46;
-/// Rear of a train must pass this far beyond the station before the signal clears.
+/// The starter's own section, beyond the station and out toward the fog.
+/// The next post after a starter is a full circuit away, so the departure
+/// block ends here instead of running all the way around.
 const BLOCK_CLEAR: f32 = 68.0;
 
 struct SignalPlace {
@@ -462,7 +483,6 @@ fn add_station(mesh: &mut MeshBuilder) {
     let wood = [0.46, 0.30, 0.18];
     let window = [0.62, 0.78, 0.84];
     let door = [0.32, 0.18, 0.12];
-    let board = [0.93, 0.90, 0.80];
 
     // Main platform on the outer side of the far road. Deep enough that the
     // building sits back and the canopy covers a real apron in front of it.
@@ -636,32 +656,8 @@ fn add_station(mesh: &mut MeshBuilder) {
         iron,
         1.0,
     );
-    // Name board, facing the rails.
-    let board_z = inner_z - 0.95;
-    mesh.add_cylinder(
-        Vec3::new(1.15, platform_top, board_z),
-        Vec3::new(1.15, platform_top + 1.35, board_z),
-        0.04,
-        5,
-        iron,
-    );
-    mesh.add_cylinder(
-        Vec3::new(2.7, platform_top, board_z),
-        Vec3::new(2.7, platform_top + 1.35, board_z),
-        0.04,
-        5,
-        iron,
-    );
-    mesh.add_box(
-        Vec3::new(1.92, platform_top + 1.45, board_z),
-        Vec3::new(1.95, 0.72, 0.08),
-        brick_dark,
-    );
-    mesh.add_box(
-        Vec3::new(1.92, platform_top + 1.45, board_z + 0.05),
-        Vec3::new(1.68, 0.5, 0.05),
-        board,
-    );
+    // Running-in board near the east end, lettered face toward the rails.
+    add_nameboard(mesh, 4.6, inner_z - 1.35, 1.0);
 
     add_footbridge(mesh, iron, stone, coping, slate);
 }
@@ -718,6 +714,132 @@ fn add_sawtooth_valance(
 
 /// `look_z` is +1 when sitters face +Z and -1 when they face -Z. The back is
 /// on the opposite side, toward the outer edge of the platform.
+/// Southern Region running-in board: white "BARNES" on green, raised frame,
+/// two posts. `face` is +1 when the lettered side points toward +Z.
+fn add_nameboard(mesh: &mut MeshBuilder, center_x: f32, center_z: f32, face: f32) {
+    let green = [31.0 / 255.0, 94.0 / 255.0, 58.0 / 255.0];
+    let white = [0.97, 0.97, 0.95];
+    let edge = [0.93, 0.91, 0.86];
+    let post = [0.10, 0.11, 0.12];
+    let platform_top = 0.62;
+    let length = 4.2;
+    let height = 0.62;
+    // Centre about 1.7 m above the platform, clear of the canopy valance.
+    let y = platform_top + 1.72;
+    let panel_z = center_z - face * 0.012;
+    mesh.add_box(
+        Vec3::new(center_x, y, panel_z),
+        Vec3::new(length, height, 0.055),
+        green,
+    );
+    // Frame sits proud of the green face, so the two surfaces are not coplanar.
+    let frame_z = center_z + face * 0.028;
+    let ft = 0.055;
+    mesh.add_box(
+        Vec3::new(center_x, y + height * 0.5 - ft * 0.35, frame_z),
+        Vec3::new(length + 0.05, ft, 0.032),
+        edge,
+    );
+    mesh.add_box(
+        Vec3::new(center_x, y - height * 0.5 + ft * 0.35, frame_z),
+        Vec3::new(length + 0.05, ft, 0.032),
+        edge,
+    );
+    mesh.add_box(
+        Vec3::new(center_x - length * 0.5 + ft * 0.35, y, frame_z),
+        Vec3::new(ft, height - ft, 0.032),
+        edge,
+    );
+    mesh.add_box(
+        Vec3::new(center_x + length * 0.5 - ft * 0.35, y, frame_z),
+        Vec3::new(ft, height - ft, 0.032),
+        edge,
+    );
+    let board_bottom = y - height * 0.5;
+    for sx in [-length * 0.36, length * 0.36] {
+        let post_top = board_bottom + 0.03;
+        mesh.add_box(
+            Vec3::new(center_x + sx, (platform_top + post_top) * 0.5, center_z),
+            Vec3::new(0.09, post_top - platform_top, 0.09),
+            post,
+        );
+    }
+
+    // Reader's right. Facing +Z (looked at from +Z), right is +X.
+    let right = Vec3::new(face, 0.0, 0.0);
+    let normal = Vec3::new(0.0, 0.0, face);
+    let letter_w = 0.48;
+    let gap = 0.09;
+    let count = 6.0;
+    let text_w = count * letter_w + (count - 1.0) * gap;
+    let origin_x = -text_w * 0.5 + letter_w * 0.5;
+    for (i, ch) in ['B', 'A', 'R', 'N', 'E', 'S'].into_iter().enumerate() {
+        let along = origin_x + i as f32 * (letter_w + gap);
+        let origin = Vec3::new(center_x, y, center_z) + right * along;
+        add_station_letter(mesh, origin, right, normal, ch, letter_w, 0.44, white);
+    }
+}
+
+fn add_station_letter(
+    mesh: &mut MeshBuilder,
+    origin: Vec3,
+    right: Vec3,
+    normal: Vec3,
+    ch: char,
+    w: f32,
+    h: f32,
+    color: [f32; 3],
+) {
+    let up = Vec3::Y;
+    let lift = normal * 0.05;
+    let stroke = |mesh: &mut MeshBuilder, x0: f32, y0: f32, x1: f32, y1: f32| {
+        let a = origin + right * (x0 * w) + up * (y0 * h) + lift;
+        let b = origin + right * (x1 * w) + up * (y1 * h) + lift;
+        add_beam(mesh, a, b, 0.032, color);
+    };
+    match ch {
+        'B' => {
+            stroke(mesh, -0.40, -0.48, -0.40, 0.48);
+            stroke(mesh, -0.40, 0.42, 0.22, 0.42);
+            stroke(mesh, -0.40, 0.02, 0.14, 0.02);
+            stroke(mesh, -0.40, -0.42, 0.26, -0.42);
+            stroke(mesh, 0.24, 0.02, 0.24, 0.42);
+            stroke(mesh, 0.30, -0.42, 0.30, 0.02);
+        }
+        'A' => {
+            stroke(mesh, -0.42, -0.48, 0.0, 0.48);
+            stroke(mesh, 0.42, -0.48, 0.0, 0.48);
+            stroke(mesh, -0.20, -0.06, 0.20, -0.06);
+        }
+        'R' => {
+            stroke(mesh, -0.40, -0.48, -0.40, 0.48);
+            stroke(mesh, -0.40, 0.42, 0.18, 0.42);
+            stroke(mesh, -0.40, 0.02, 0.12, 0.02);
+            stroke(mesh, 0.22, 0.02, 0.22, 0.42);
+            stroke(mesh, -0.02, 0.02, 0.42, -0.48);
+        }
+        'N' => {
+            stroke(mesh, -0.38, -0.48, -0.38, 0.48);
+            stroke(mesh, 0.38, -0.48, 0.38, 0.48);
+            stroke(mesh, -0.38, -0.42, 0.38, 0.42);
+        }
+        'E' => {
+            stroke(mesh, -0.40, -0.48, -0.40, 0.48);
+            stroke(mesh, -0.40, 0.42, 0.40, 0.42);
+            stroke(mesh, -0.40, 0.0, 0.24, 0.0);
+            stroke(mesh, -0.40, -0.42, 0.40, -0.42);
+        }
+        'S' => {
+            stroke(mesh, -0.36, 0.42, 0.38, 0.42);
+            stroke(mesh, -0.36, 0.0, -0.36, 0.42);
+            stroke(mesh, -0.36, 0.0, 0.36, 0.0);
+            stroke(mesh, 0.36, -0.42, 0.36, 0.0);
+            stroke(mesh, -0.38, -0.42, 0.36, -0.42);
+        }
+        _ => {}
+    }
+}
+
 fn add_bench(mesh: &mut MeshBuilder, origin: Vec3, wood: [f32; 3], iron: [f32; 3], look_z: f32) {
     mesh.add_box(
         origin + Vec3::new(0.0, 0.42, 0.0),
@@ -949,6 +1071,8 @@ fn add_footbridge(
         Vec3::new(0.36, 0.06, 0.36),
         iron,
     );
+    // The near platform's board faces back toward its own rails.
+    add_nameboard(mesh, 4.6, near_inner + 1.45, -1.0);
 }
 
 fn add_brick_pier(
@@ -1148,6 +1272,28 @@ pub struct BlockSignal {
     pub track_z: f32,
 }
 
+/// Where this signal's own section ends. A home clears at the next post (the
+/// starter, for the station home). A starter protects only the line beyond
+/// the station, out to the block limit.
+fn section_end(x: f32, track_z: f32, direction: f32) -> f32 {
+    let next = signal_places()
+        .into_iter()
+        .filter(|place| (place.track_z - track_z).abs() < 0.2 && (place.x - x).abs() > 0.4)
+        .min_by(|a, b| {
+            let da = forward_delta(x, a.x, direction);
+            let db = forward_delta(x, b.x, direction);
+            da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
+        })
+        .map(|place| place.x)
+        .expect("every signal has another post on its road");
+    let dist = forward_delta(x, next, direction);
+    if dist > BLOCK_CLEAR {
+        wrap_centered(x + direction * BLOCK_CLEAR)
+    } else {
+        next
+    }
+}
+
 pub fn block_signals() -> Vec<BlockSignal> {
     signal_places()
         .into_iter()
@@ -1156,7 +1302,7 @@ pub fn block_signals() -> Vec<BlockSignal> {
             BlockSignal {
                 lamp: Vec3::new(signal.x + signal.face_x * 0.18, 2.5, signal.z),
                 signal_x: signal.x,
-                clear_x: direction * BLOCK_CLEAR,
+                clear_x: section_end(signal.x, signal.track_z, direction),
                 direction,
                 track_z: signal.track_z,
             }
@@ -1184,12 +1330,21 @@ pub struct RunProfile {
     pub period: f32,
 }
 
+/// Locomotive origin that puts the midpoint of the whole rake on the
+/// platform midpoint. Each road still brakes over its own distance and
+/// arrives exactly here.
+pub fn centred_stop_x(direction: f32) -> f32 {
+    let platform = (STATION_X0 + STATION_X1) * 0.5;
+    let mid_from_origin = (TRAIN_NOSE - TRAIN_TAIL) * 0.5;
+    platform - direction * mid_from_origin
+}
+
 pub fn train_runs() -> [TrainRun; 2] {
     [
         TrainRun {
             direction: 1.0,
             track_z: TRACK_Z[0],
-            stop_x: 0.6,
+            stop_x: centred_stop_x(1.0),
             cruise: 7.2,
             dwell: 5.5,
             brake: 24.0,
@@ -1199,7 +1354,7 @@ pub fn train_runs() -> [TrainRun; 2] {
         TrainRun {
             direction: -1.0,
             track_z: TRACK_Z[1],
-            stop_x: -2.4,
+            stop_x: centred_stop_x(-1.0),
             cruise: 8.7,
             dwell: 3.4,
             brake: 28.0,
@@ -1327,7 +1482,7 @@ pub fn initial_freight(road: usize) -> FreightState {
     // Near enough to the first red that the up freight is held while the
     // passenger is still at the platform. The down freight starts further
     // out and meets a later red on its own.
-    let x = if road == 0 { -52.0 } else { 96.0 };
+    let x = if road == 0 { -36.0 } else { 96.0 };
     FreightState {
         x,
         speed: spec.cruise,
@@ -1695,13 +1850,439 @@ fn wrap_centered(x: f32) -> f32 {
 }
 
 /// Danger from the moment the front passes the signal until the rear has
-/// cleared the block, a long way past the station.
+/// left this signal's own section (`clear_x` is the next post, or the
+/// starter's block limit).
 pub fn block_occupied(front: f32, rear: f32, signal_x: f32, clear_x: f32, direction: f32) -> bool {
     if direction > 0.0 {
         front >= signal_x && rear < clear_x
     } else {
         front <= signal_x && rear > clear_x
     }
+}
+
+fn add_town(mesh: &mut MeshBuilder) {
+    let mut rng = Rng(0x00BA_4E51);
+    let road = [0.33, 0.32, 0.31];
+    let kerb = [0.74, 0.72, 0.67];
+    let pave = [0.70, 0.67, 0.62];
+
+    // Forecourt behind the building, then a short approach to the high street.
+    mesh.add_box(
+        Vec3::new(-0.6, 0.025, -11.5),
+        Vec3::new(14.0, 0.05, 4.4),
+        pave,
+    );
+    mesh.add_box(
+        Vec3::new(-0.6, 0.03, -15.0),
+        Vec3::new(4.6, 0.06, 4.8),
+        road,
+    );
+    // High street, parallel to the railway and in front of the terraces.
+    mesh.add_box(
+        Vec3::new(0.0, 0.03, -16.8),
+        Vec3::new(100.0, 0.06, 5.0),
+        road,
+    );
+    mesh.add_box(
+        Vec3::new(0.0, 0.055, -14.4),
+        Vec3::new(100.0, 0.04, 0.18),
+        kerb,
+    );
+    mesh.add_box(
+        Vec3::new(0.0, 0.055, -19.2),
+        Vec3::new(100.0, 0.04, 0.18),
+        kerb,
+    );
+    // A side road off the high street, further into the town.
+    mesh.add_box(
+        Vec3::new(26.0, 0.03, -31.0),
+        Vec3::new(4.4, 0.06, 26.0),
+        road,
+    );
+    // Back lane between the two rows.
+    mesh.add_box(
+        Vec3::new(-6.0, 0.025, -32.2),
+        Vec3::new(78.0, 0.05, 3.2),
+        pave,
+    );
+
+    add_terrace(&mut rng, mesh, -46.0, -8.0, -21.0, 7.3, 1.0);
+    add_terrace(&mut rng, mesh, 4.0, 22.0, -21.0, 7.5, 1.0);
+    add_terrace(&mut rng, mesh, 30.5, 48.0, -21.0, 7.1, 1.0);
+    add_terrace(&mut rng, mesh, -42.0, -12.0, -35.4, 7.0, 1.0);
+    add_terrace(&mut rng, mesh, -6.0, 20.0, -35.4, 7.4, 1.0);
+
+    add_semis(&mut rng, mesh, -44.0, -46.0);
+    add_villa(&mut rng, mesh, 40.0, -46.5);
+    add_church(mesh, 8.0, -50.0);
+
+    for &x in &[-38.0_f32, -28.0, -16.0, 8.0, 14.0, 34.0, 42.0] {
+        add_street_tree(&mut rng, mesh, x, -19.3);
+    }
+    add_street_tree(&mut rng, mesh, 23.4, -26.0);
+    add_street_tree(&mut rng, mesh, 28.8, -38.0);
+    add_street_tree(&mut rng, mesh, -20.0, -31.4);
+}
+
+fn add_terrace(
+    rng: &mut Rng,
+    mesh: &mut MeshBuilder,
+    x0: f32,
+    x1: f32,
+    front_z: f32,
+    depth: f32,
+    face: f32,
+) {
+    let span = x1 - x0;
+    let houses = (span / rng.range(4.7, 5.5)).round().clamp(2.0, 9.0) as i32;
+    let width = span / houses as f32;
+    let red = rng.f32() < 0.62;
+    let brick = scale_color(
+        if red {
+            [0.62, 0.28, 0.20]
+        } else {
+            [0.79, 0.66, 0.40]
+        },
+        rng.range(0.92, 1.06),
+    );
+    let eaves = rng.range(5.45, 6.35);
+    let roof_rise = rng.range(1.45, 2.25);
+    let slate = scale_color([0.32, 0.35, 0.40], rng.range(0.88, 1.1));
+    let back_z = front_z - face * depth;
+    let zc = (front_z + back_z) * 0.5;
+    let xc = (x0 + x1) * 0.5;
+    mesh.add_box(
+        Vec3::new(xc, eaves * 0.5, zc),
+        Vec3::new(span, eaves, depth),
+        brick,
+    );
+    if red {
+        let band = scale_color([0.78, 0.64, 0.40], rng.range(0.94, 1.04));
+        mesh.add_box(
+            Vec3::new(xc, eaves * 0.55, front_z + face * 0.02),
+            Vec3::new(span + 0.04, 0.16, 0.06),
+            band,
+        );
+    }
+    let z_lo = back_z.min(front_z) - 0.2;
+    let z_hi = back_z.max(front_z) + 0.28;
+    add_gable_roof(
+        mesh,
+        x0 - 0.12,
+        x1 + 0.12,
+        z_lo,
+        z_hi,
+        eaves - 0.04,
+        eaves + roof_rise,
+        slate,
+    );
+    let ridge_z = (z_lo + z_hi) * 0.5;
+    let y_ridge = eaves + roof_rise;
+    // Garden wall, with a gate in front of each door.
+    let wall_z = front_z + face * 1.05;
+    let wall_h = 0.72;
+    for i in 0..houses {
+        let hx = x0 + (i as f32 + 0.5) * width;
+        let door_x = hx + width * 0.22;
+        let bay_x = hx - width * 0.16;
+        let gap = 1.15;
+        let left = hx - width * 0.5;
+        let right = hx + width * 0.5;
+        let gate0 = door_x - gap * 0.5;
+        let gate1 = door_x + gap * 0.5;
+        add_wall_run(mesh, left, gate0, wall_z, wall_h, brick);
+        add_wall_run(mesh, gate1, right, wall_z, wall_h, brick);
+        mesh.add_box(
+            Vec3::new(gate0, wall_h * 0.55, wall_z),
+            Vec3::new(0.16, wall_h + 0.18, 0.16),
+            scale_color(brick, 0.85),
+        );
+        mesh.add_box(
+            Vec3::new(gate1, wall_h * 0.55, wall_z),
+            Vec3::new(0.16, wall_h + 0.18, 0.16),
+            scale_color(brick, 0.85),
+        );
+
+        let bay_z = front_z + face * 0.38;
+        mesh.add_box(
+            Vec3::new(bay_x, 1.35, bay_z),
+            Vec3::new(1.55, 2.35, 0.62),
+            brick,
+        );
+        mesh.add_box(
+            Vec3::new(bay_x, 2.58, bay_z),
+            Vec3::new(1.7, 0.1, 0.78),
+            slate,
+        );
+        add_sash(
+            mesh,
+            Vec3::new(bay_x, 1.45, bay_z + face * 0.32),
+            face,
+            0.7,
+            1.15,
+        );
+        let door_color = door_color(rng);
+        mesh.add_box(
+            Vec3::new(door_x, 1.15, front_z + face * 0.04),
+            Vec3::new(0.92, 2.15, 0.06),
+            [0.93, 0.92, 0.88],
+        );
+        mesh.add_box(
+            Vec3::new(door_x, 1.08, front_z + face * 0.07),
+            Vec3::new(0.72, 1.9, 0.05),
+            door_color,
+        );
+        for (dx, uy) in [(-0.55_f32, eaves * 0.74), (0.55, eaves * 0.74)] {
+            add_sash(
+                mesh,
+                Vec3::new(hx + dx, uy, front_z + face * 0.04),
+                face,
+                0.62,
+                0.95,
+            );
+        }
+        if i % 2 == 0 {
+            let stack_x = hx + width * 0.5 - 0.15;
+            mesh.add_box(
+                Vec3::new(stack_x, y_ridge + 0.35, ridge_z),
+                Vec3::new(0.55, 1.15, 0.55),
+                brick,
+            );
+            mesh.add_cylinder(
+                Vec3::new(stack_x, y_ridge + 0.9, ridge_z),
+                Vec3::new(stack_x, y_ridge + 1.35, ridge_z),
+                0.1,
+                12,
+                [0.45, 0.28, 0.22],
+            );
+        }
+    }
+}
+
+fn add_wall_run(mesh: &mut MeshBuilder, x0: f32, x1: f32, z: f32, h: f32, brick: [f32; 3]) {
+    if x1 - x0 < 0.2 {
+        return;
+    }
+    mesh.add_box(
+        Vec3::new((x0 + x1) * 0.5, h * 0.5, z),
+        Vec3::new(x1 - x0, h, 0.16),
+        scale_color(brick, 0.9),
+    );
+    mesh.add_box(
+        Vec3::new((x0 + x1) * 0.5, h + 0.04, z),
+        Vec3::new(x1 - x0, 0.08, 0.2),
+        [0.78, 0.76, 0.70],
+    );
+}
+
+fn add_sash(mesh: &mut MeshBuilder, center: Vec3, face: f32, w: f32, h: f32) {
+    let frame = [0.94, 0.94, 0.91];
+    let glass = [0.55, 0.70, 0.76];
+    mesh.add_box(center, Vec3::new(w, h, 0.05), frame);
+    mesh.add_box(
+        center + Vec3::new(0.0, 0.0, face * 0.02),
+        Vec3::new(w * 0.72, h * 0.78, 0.03),
+        glass,
+    );
+}
+
+fn door_color(rng: &mut Rng) -> [f32; 3] {
+    let palette = [
+        [0.16, 0.17, 0.18],
+        [0.18, 0.32, 0.24],
+        [0.42, 0.16, 0.14],
+        [0.22, 0.24, 0.32],
+    ];
+    palette[(rng.f32() * palette.len() as f32) as usize % palette.len()]
+}
+
+fn add_semis(rng: &mut Rng, mesh: &mut MeshBuilder, x: f32, z: f32) {
+    let brick = scale_color([0.58, 0.26, 0.18], rng.range(0.94, 1.05));
+    let slate = [0.30, 0.33, 0.38];
+    let w = 11.5;
+    let d = 8.2;
+    let eaves = 6.6;
+    mesh.add_box(Vec3::new(x, eaves * 0.5, z), Vec3::new(w, eaves, d), brick);
+    add_gable_roof(
+        mesh,
+        x - w * 0.5 - 0.2,
+        x + w * 0.5 + 0.2,
+        z - d * 0.5 - 0.25,
+        z + d * 0.5 + 0.3,
+        eaves,
+        eaves + 2.4,
+        slate,
+    );
+    for side in [-1.0_f32, 1.0] {
+        let bx = x + side * 2.2;
+        mesh.add_box(
+            Vec3::new(bx, 1.5, z + d * 0.5 + 0.35),
+            Vec3::new(1.8, 4.6, 0.7),
+            brick,
+        );
+        add_sash(mesh, Vec3::new(bx, 1.4, z + d * 0.5 + 0.72), 1.0, 0.85, 1.3);
+        add_sash(mesh, Vec3::new(bx, 4.3, z + d * 0.5 + 0.72), 1.0, 0.7, 1.05);
+        let dx = x + side * 4.3;
+        mesh.add_box(
+            Vec3::new(dx, 1.15, z + d * 0.5 + 0.05),
+            Vec3::new(0.85, 2.2, 0.08),
+            door_color(rng),
+        );
+    }
+    mesh.add_box(
+        Vec3::new(x, eaves + 2.7, z),
+        Vec3::new(0.7, 1.3, 0.7),
+        brick,
+    );
+    mesh.add_cylinder(
+        Vec3::new(x, eaves + 3.3, z),
+        Vec3::new(x, eaves + 3.8, z),
+        0.12,
+        12,
+        [0.42, 0.26, 0.2],
+    );
+    mesh.add_box(
+        Vec3::new(x, 0.4, z + d * 0.5 + 1.3),
+        Vec3::new(w + 1.2, 0.75, 0.16),
+        scale_color(brick, 0.9),
+    );
+}
+
+fn add_villa(rng: &mut Rng, mesh: &mut MeshBuilder, x: f32, z: f32) {
+    let brick = scale_color([0.76, 0.62, 0.38], rng.range(0.95, 1.06));
+    let slate = [0.28, 0.32, 0.38];
+    let w = 8.4;
+    let d = 7.6;
+    let eaves = 6.9;
+    mesh.add_box(Vec3::new(x, eaves * 0.5, z), Vec3::new(w, eaves, d), brick);
+    add_gable_roof(
+        mesh,
+        x - w * 0.5 - 0.3,
+        x + w * 0.5 + 0.3,
+        z - d * 0.5 - 0.3,
+        z + d * 0.5 + 0.35,
+        eaves,
+        eaves + 2.6,
+        slate,
+    );
+    mesh.add_box(
+        Vec3::new(x - 1.4, 1.55, z + d * 0.5 + 0.45),
+        Vec3::new(2.4, 2.7, 0.85),
+        brick,
+    );
+    add_sash(
+        mesh,
+        Vec3::new(x - 1.4, 1.5, z + d * 0.5 + 0.9),
+        1.0,
+        1.3,
+        1.5,
+    );
+    add_sash(
+        mesh,
+        Vec3::new(x - 1.4, 4.6, z + d * 0.5 + 0.9),
+        1.0,
+        1.1,
+        1.15,
+    );
+    mesh.add_box(
+        Vec3::new(x + 2.3, 1.2, z + d * 0.5 + 0.35),
+        Vec3::new(1.5, 2.5, 1.1),
+        brick,
+    );
+    mesh.add_box(
+        Vec3::new(x + 2.3, 1.15, z + d * 0.5 + 0.92),
+        Vec3::new(0.9, 2.15, 0.06),
+        [0.15, 0.28, 0.22],
+    );
+    for sx in [-2.2_f32, 2.2] {
+        mesh.add_box(
+            Vec3::new(x + sx, eaves + 2.9, z - 1.2),
+            Vec3::new(0.55, 1.2, 0.55),
+            brick,
+        );
+        mesh.add_cylinder(
+            Vec3::new(x + sx, eaves + 3.45, z - 1.2),
+            Vec3::new(x + sx, eaves + 3.95, z - 1.2),
+            0.1,
+            12,
+            [0.5, 0.32, 0.24],
+        );
+    }
+    mesh.add_box(
+        Vec3::new(x, 0.42, z + d * 0.5 + 2.0),
+        Vec3::new(w + 3.0, 0.8, 0.16),
+        [0.55, 0.28, 0.22],
+    );
+}
+
+fn add_church(mesh: &mut MeshBuilder, x: f32, z: f32) {
+    let stone = [0.64, 0.60, 0.54];
+    let slate = [0.30, 0.33, 0.37];
+    let nave_h = 7.2;
+    mesh.add_box(
+        Vec3::new(x, nave_h * 0.5, z),
+        Vec3::new(16.0, nave_h, 8.2),
+        stone,
+    );
+    add_gable_roof(
+        mesh,
+        x - 8.3,
+        x + 6.2,
+        z - 4.5,
+        z + 4.5,
+        nave_h - 0.1,
+        nave_h + 2.8,
+        slate,
+    );
+    let tower_x = x + 6.4;
+    let tower_h = 13.5;
+    mesh.add_box(
+        Vec3::new(tower_x, tower_h * 0.5, z),
+        Vec3::new(4.6, tower_h, 4.6),
+        scale_color(stone, 0.96),
+    );
+    mesh.add_box(
+        Vec3::new(tower_x, tower_h - 0.15, z),
+        Vec3::new(5.0, 0.35, 5.0),
+        [0.5, 0.48, 0.44],
+    );
+    add_sash(mesh, Vec3::new(tower_x, 8.5, z + 2.35), 1.0, 0.7, 2.4);
+    add_sash(mesh, Vec3::new(x - 2.0, 3.2, z + 4.15), 1.0, 0.7, 2.6);
+    add_sash(mesh, Vec3::new(x + 1.5, 3.2, z + 4.15), 1.0, 0.7, 2.6);
+    mesh.add_box(
+        Vec3::new(x - 5.5, 1.6, z + 4.2),
+        Vec3::new(1.4, 3.0, 0.2),
+        [0.28, 0.2, 0.14],
+    );
+    // Spire. Smooth cone so the silhouette is round, like the other curves.
+    mesh.add_smooth_cone(
+        Vec3::new(tower_x, tower_h + 0.1, z),
+        Vec3::new(tower_x, tower_h + 9.5, z),
+        2.15,
+        16,
+        slate,
+    );
+}
+
+fn add_street_tree(rng: &mut Rng, mesh: &mut MeshBuilder, x: f32, z: f32) {
+    let foliage = scale_color([0.34, 0.55, 0.28], rng.range(0.88, 1.12));
+    let h = rng.range(2.4, 3.4);
+    mesh.add_cylinder(
+        Vec3::new(x, 0.0, z),
+        Vec3::new(x, h, z),
+        0.11,
+        8,
+        [0.42, 0.30, 0.18],
+    );
+    mesh.add_smooth_ellipsoid(
+        Vec3::new(x, h + 0.85, z),
+        Vec3::new(
+            rng.range(0.9, 1.25),
+            rng.range(0.7, 1.0),
+            rng.range(0.9, 1.2),
+        ),
+        foliage,
+    );
 }
 
 fn add_signals(mesh: &mut MeshBuilder) {
@@ -1784,6 +2365,7 @@ fn build_passenger(palette: TrainPalette, road: usize, track_z: f32, direction: 
         direction,
         Service::Passenger,
         TRAIN_TAIL,
+        Vec::new(),
     )
 }
 
@@ -1791,10 +2373,7 @@ fn build_freight(palette: TrainPalette, road: usize, track_z: f32, direction: f3
     let mut mesh = MeshBuilder::new();
     let mut wheels = Vec::new();
     add_locomotive(&mut mesh, &mut wheels, &palette);
-    // Longer than the passenger rake: coal, a box van, more coal, a tank,
-    // another box van, and a brake van at the very back.
-    let pitch = 3.68;
-    let first = -4.15;
+    // Catalogue order. The brake van stays last when the others are shuffled.
     let kinds = [
         Wagon::Coal,
         Wagon::Box([0.55, 0.27, 0.18]),
@@ -1803,9 +2382,16 @@ fn build_freight(palette: TrainPalette, road: usize, track_z: f32, direction: f3
         Wagon::Box([0.36, 0.42, 0.34]),
         Wagon::Brake,
     ];
-    for (i, kind) in kinds.iter().enumerate() {
-        let cx = first - i as f32 * pitch;
-        add_wagon(&mut mesh, &mut wheels, cx, *kind);
+    let mut wagons = Vec::with_capacity(kinds.len());
+    for kind in kinds {
+        let mut body = MeshBuilder::new();
+        let mut axles = Vec::new();
+        add_wagon(&mut body, &mut axles, 0.0, kind);
+        wagons.push(WagonAsset {
+            mesh: body.finish(),
+            wheels: axles,
+            brake: matches!(kind, Wagon::Brake),
+        });
     }
     finish_train(
         mesh,
@@ -1815,7 +2401,34 @@ fn build_freight(palette: TrainPalette, road: usize, track_z: f32, direction: f3
         direction,
         Service::Freight,
         FREIGHT_TAIL,
+        wagons,
     )
+}
+
+/// Along-track offset of wagon `slot`, behind the locomotive. Slot 0 is the
+/// first wagon, and the brake van always occupies the last slot.
+pub fn wagon_offset(slot: usize) -> f32 {
+    -4.15 - slot as f32 * 3.68
+}
+
+/// Lap count for a freight, incrementing each time it wraps back into the scene.
+pub fn freight_lap(travelled: f32) -> u32 {
+    (travelled / LOOP_SPAN).floor().max(0.0) as u32
+}
+
+/// Shuffle the five goods wagons. Index 5 is the brake van and stays last.
+/// The two roads and successive laps do not share an order.
+pub fn wagon_order(road: usize, lap: u32) -> [usize; 6] {
+    let mut idx = [0usize, 1, 2, 3, 4, 5];
+    let mut state = 0x00C0_FFEE_u32
+        .wrapping_add((road as u32).wrapping_mul(0x045D_9F3B))
+        .wrapping_add(lap.wrapping_mul(0x027B_B2EE));
+    for i in (1..5).rev() {
+        state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+        let j = ((state >> 17) as usize) % (i + 1);
+        idx.swap(i, j);
+    }
+    idx
 }
 
 fn finish_train(
@@ -1826,6 +2439,7 @@ fn finish_train(
     direction: f32,
     service: Service,
     tail: f32,
+    wagons: Vec<WagonAsset>,
 ) -> TrainAsset {
     TrainAsset {
         mesh: mesh.finish(),
@@ -1837,6 +2451,7 @@ fn finish_train(
         service,
         nose: TRAIN_NOSE,
         tail,
+        wagons,
     }
 }
 
@@ -2183,6 +2798,20 @@ mod tests {
     }
 
     #[test]
+    fn the_town_is_level_ground_behind_the_station() {
+        assert!(
+            terrain_height(8.0, -28.0).abs() < 0.03,
+            "streets behind the station should be level"
+        );
+        assert!(
+            terrain_height(70.0, -28.0).abs() > 0.02,
+            "the field outside the town should still roll"
+        );
+        assert!(!in_town(0.0, -3.35), "the roads must not cover the tracks");
+        assert!(in_town(0.0, -24.0));
+    }
+
+    #[test]
     fn ground_faces_upward() {
         let world = build_world();
         let mesh = &world.ground;
@@ -2204,7 +2833,13 @@ mod tests {
         assert!(!world.wheel.indices.is_empty());
         for train in &world.trains {
             assert!(train.mesh.indices.len() > 100);
-            assert!(train.wheels.len() >= 12);
+            let wheels = train.wheels.len()
+                + train
+                    .wagons
+                    .iter()
+                    .map(|wagon| wagon.wheels.len())
+                    .sum::<usize>();
+            assert!(wheels >= 12, "a rake needs its axles");
             assert!(train.chimney.y > 1.0);
         }
     }
@@ -2314,6 +2949,120 @@ mod tests {
     }
 
     #[test]
+    fn passengers_stop_centred_on_every_call() {
+        let platform = (STATION_X0 + STATION_X1) * 0.5;
+        for run in train_runs() {
+            let profile = run_profile(&run);
+            let starter = block_signals()
+                .into_iter()
+                .filter(|signal| signal.direction == run.direction)
+                .max_by(|a, b| {
+                    (a.signal_x * run.direction)
+                        .partial_cmp(&(b.signal_x * run.direction))
+                        .unwrap()
+                })
+                .unwrap();
+            for lap in 0..4 {
+                let t = lap as f32 * profile.period + run.dwell * 0.5 - run.phase;
+                let motion = passenger_motion(&run, t);
+                assert!(
+                    motion.speed < 0.05,
+                    "should be dwelling, speed {}",
+                    motion.speed
+                );
+                let front = motion.x + run.direction * TRAIN_NOSE;
+                let rear = motion.x - run.direction * TRAIN_TAIL;
+                let centre = (front + rear) * 0.5;
+                assert!(
+                    (centre - platform).abs() < 0.05,
+                    "train centre {centre} should meet the platform at {platform}"
+                );
+                let ahead = run.direction * (starter.signal_x - front);
+                assert!(
+                    ahead > 2.0,
+                    "starter at {} should still be ahead of the loco front {front}",
+                    starter.signal_x
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn home_clears_the_moment_the_rear_passes_the_starter() {
+        for run in &train_runs() {
+            let signals = block_signals();
+            let starter = signals
+                .iter()
+                .filter(|signal| signal.direction == run.direction)
+                .max_by(|a, b| {
+                    (a.signal_x * run.direction)
+                        .partial_cmp(&(b.signal_x * run.direction))
+                        .unwrap()
+                })
+                .unwrap();
+            let home = signals
+                .iter()
+                .find(|signal| {
+                    signal.direction == run.direction
+                        && (signal.clear_x - starter.signal_x).abs() < 0.3
+                })
+                .unwrap();
+            let t0 = run.dwell * 0.4 - run.phase;
+            let mut saw_red = false;
+            let mut cleared_past = None;
+            for step in 0..6000 {
+                let motion = passenger_motion(run, t0 + step as f32 * 0.01);
+                let front = motion.x + run.direction * TRAIN_NOSE;
+                let rear = motion.x - run.direction * TRAIN_TAIL;
+                let red = block_occupied(front, rear, home.signal_x, home.clear_x, home.direction);
+                let past = forward_delta(starter.signal_x, rear, run.direction);
+                let rear_is_beyond = past < LOOP_SPAN * 0.25;
+                if red {
+                    saw_red = true;
+                    assert!(
+                        !rear_is_beyond,
+                        "home stayed red after the rear passed the starter by {past}m"
+                    );
+                }
+                if saw_red && !red && cleared_past.is_none() {
+                    cleared_past = Some(past);
+                    assert!(
+                        block_occupied(
+                            front,
+                            rear,
+                            starter.signal_x,
+                            starter.clear_x,
+                            starter.direction,
+                        ),
+                        "the starter should still be holding the section the train has entered"
+                    );
+                }
+            }
+            let past = cleared_past.expect("home should clear during the departure");
+            assert!(
+                past < 0.25,
+                "home cleared {past}m after the rear passed the starter"
+            );
+        }
+    }
+
+    #[test]
+    fn freight_wagons_reshuffle_and_keep_the_brake_van_last() {
+        for road in 0..2 {
+            for lap in 0..4 {
+                let order = wagon_order(road, lap);
+                assert_eq!(order[5], 5, "brake van stays at the rear");
+                let mut body = order[..5].to_vec();
+                body.sort_unstable();
+                assert_eq!(body, vec![0, 1, 2, 3, 4]);
+            }
+        }
+        assert_ne!(wagon_order(0, 0), wagon_order(1, 0));
+        assert_ne!(wagon_order(0, 0), wagon_order(0, 1));
+        assert_ne!(wagon_order(0, 0), [0, 1, 2, 3, 4, 5]);
+    }
+
+    #[test]
     fn signal_holds_red_until_the_train_clears_the_block() {
         let signal = block_signals()
             .into_iter()
@@ -2390,7 +3139,15 @@ mod tests {
             .iter()
             .find(|train| train.service == Service::Freight)
             .unwrap();
-        assert!(freight.wheels.len() > passenger.wheels.len());
+        assert_eq!(freight.wagons.len(), 6);
+        assert!(freight.wagons.last().unwrap().brake);
+        let freight_wheels = freight.wheels.len()
+            + freight
+                .wagons
+                .iter()
+                .map(|wagon| wagon.wheels.len())
+                .sum::<usize>();
+        assert!(freight_wheels > passenger.wheels.len());
         assert!((freight.chimney - LOCO_CHIMNEY).length() < 1e-4);
         assert_eq!(freight.nose, TRAIN_NOSE);
     }

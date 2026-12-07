@@ -21,8 +21,8 @@ use web_sys::{
 use crate::geom::MeshBuilder;
 use crate::gpu::{FrameUniforms, GpuMesh, Renderer};
 use crate::scene::{
-    block_occupied, block_signals, distance_travelled, Service, SmokePuff, Traffic, TrainAsset,
-    WheelSpec, FOG_COLOR,
+    block_occupied, block_signals, distance_travelled, freight_lap, wagon_offset, wagon_order,
+    Service, SmokePuff, Traffic, TrainAsset, WheelSpec, FOG_COLOR,
 };
 
 const MODE_LIT: f32 = 0.0;
@@ -43,9 +43,15 @@ struct Input {
     target: Vec3,
 }
 
+struct WagonDraw {
+    mesh: GpuMesh,
+    wheels: Vec<WheelSpec>,
+}
+
 struct Train {
     mesh: GpuMesh,
     wheels: Vec<WheelSpec>,
+    wagons: Vec<WagonDraw>,
     track_z: f32,
     direction: f32,
     road: usize,
@@ -170,9 +176,23 @@ fn upload_train(renderer: &Renderer, asset: &TrainAsset) -> Result<Train, JsValu
         (asset.chimney.x - 1.15).abs() < 1e-3 && (asset.chimney.y - 1.72).abs() < 1e-3,
         "locomotive chimney should stay on the smokebox"
     );
+    if let Some(last) = asset.wagons.last() {
+        assert!(
+            last.brake,
+            "the brake van is the last wagon in the catalogue"
+        );
+    }
+    let mut wagons = Vec::with_capacity(asset.wagons.len());
+    for wagon in &asset.wagons {
+        wagons.push(WagonDraw {
+            mesh: renderer.upload(&wagon.mesh)?,
+            wheels: wagon.wheels.clone(),
+        });
+    }
     Ok(Train {
         mesh: renderer.upload(&asset.mesh)?,
         wheels: asset.wheels.clone(),
+        wagons,
         track_z: asset.track_z,
         direction: asset.direction,
         road: asset.road,
@@ -302,13 +322,29 @@ impl App {
                     std::f32::consts::PI
                 });
             draw(&train.mesh, model, MODE_LIT, true);
+            let spin_wheel =
+                |draw: &dyn Fn(&GpuMesh, Mat4, f32, bool), parent: Mat4, wheel: &WheelSpec| {
+                    let spin = -travelled / wheel.radius;
+                    let wheel_model = parent
+                        * Mat4::from_translation(wheel.local)
+                        * Mat4::from_rotation_z(spin)
+                        * Mat4::from_scale(Vec3::splat(wheel.radius));
+                    draw(&self.wheel, wheel_model, MODE_LIT, true);
+                };
             for wheel in &train.wheels {
-                let spin = -travelled / wheel.radius;
-                let wheel_model = model
-                    * Mat4::from_translation(wheel.local)
-                    * Mat4::from_rotation_z(spin)
-                    * Mat4::from_scale(Vec3::splat(wheel.radius));
-                draw(&self.wheel, wheel_model, MODE_LIT, true);
+                spin_wheel(&draw, model, wheel);
+            }
+            if !train.wagons.is_empty() {
+                let order = wagon_order(train.road, freight_lap(travelled));
+                for (slot, &which) in order.iter().enumerate() {
+                    let wagon = &train.wagons[which];
+                    let placed =
+                        model * Mat4::from_translation(Vec3::new(wagon_offset(slot), 0.0, 0.0));
+                    draw(&wagon.mesh, placed, MODE_LIT, true);
+                    for wheel in &wagon.wheels {
+                        spin_wheel(&draw, placed, wheel);
+                    }
+                }
             }
         }
 
