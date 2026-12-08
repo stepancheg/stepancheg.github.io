@@ -75,20 +75,28 @@ struct App {
     sky: GpuMesh,
     ground: GpuMesh,
     props: GpuMesh,
+    station_glass: GpuMesh,
     clouds: Vec<GpuMesh>,
     wheel: GpuMesh,
     puff: GpuMesh,
     lamp: GpuMesh,
     crowd: GpuMesh,
     fig_head: GpuMesh,
+    fig_neck: GpuMesh,
     fig_torso: GpuMesh,
+    fig_bodice: GpuMesh,
     fig_arm: GpuMesh,
+    fig_hand: GpuMesh,
     fig_leg: GpuMesh,
     fig_skirt: GpuMesh,
+    fig_bustle: GpuMesh,
     fig_shoe: GpuMesh,
+    fig_bag: GpuMesh,
     fig_hats: [GpuMesh; 4],
     nameboard: GpuMesh,
     name_tex: WebGlTexture,
+    booking_board: GpuMesh,
+    booking_tex: WebGlTexture,
     trains: Vec<Train>,
     traffic: Traffic,
     input: Rc<RefCell<Input>>,
@@ -136,6 +144,7 @@ fn boot() -> Result<(), JsValue> {
     let sky = renderer.upload(&geom::build_sky(190.0))?;
     let ground = renderer.upload(&world.ground)?;
     let props = renderer.upload(&world.props)?;
+    let station_glass = renderer.upload(&world.station_glass)?;
     let mut clouds = Vec::with_capacity(7);
     for i in 0..7 {
         clouds.push(renderer.upload(&crate::scene::cumulus_mesh(i))?);
@@ -148,11 +157,16 @@ fn boot() -> Result<(), JsValue> {
     let crowd = renderer.upload(&people::standing_mesh())?;
     let parts = people::figure_parts();
     let fig_head = renderer.upload(&parts.head)?;
+    let fig_neck = renderer.upload(&parts.neck)?;
     let fig_torso = renderer.upload(&parts.torso)?;
+    let fig_bodice = renderer.upload(&parts.bodice)?;
     let fig_arm = renderer.upload(&parts.arm)?;
+    let fig_hand = renderer.upload(&parts.hand)?;
     let fig_leg = renderer.upload(&parts.leg)?;
     let fig_skirt = renderer.upload(&parts.skirt)?;
+    let fig_bustle = renderer.upload(&parts.bustle)?;
     let fig_shoe = renderer.upload(&parts.shoe)?;
+    let fig_bag = renderer.upload(&parts.bag)?;
     let fig_hats = [
         renderer.upload(&parts.hats[0])?,
         renderer.upload(&parts.hats[1])?,
@@ -193,6 +207,8 @@ fn boot() -> Result<(), JsValue> {
     html.style().set_property("cursor", "grab")?;
     let nameboard = nameboard_mesh(&renderer)?;
     let name_tex = renderer.upload_canvas_texture(&bake_nameboard()?)?;
+    let booking_board = booking_board_mesh(&renderer)?;
+    let booking_tex = renderer.upload_canvas_texture(&bake_booking_board()?)?;
 
     // Integrate from the start of this cycle so smoke, freight, and signals
     // already match the clock on the first frame.
@@ -205,20 +221,28 @@ fn boot() -> Result<(), JsValue> {
         sky,
         ground,
         props,
+        station_glass,
         clouds,
         wheel,
         puff,
         lamp,
         crowd,
         fig_head,
+        fig_neck,
         fig_torso,
+        fig_bodice,
         fig_arm,
+        fig_hand,
         fig_leg,
         fig_skirt,
+        fig_bustle,
         fig_shoe,
+        fig_bag,
         fig_hats,
         nameboard,
         name_tex,
+        booking_board,
+        booking_tex,
         trains,
         traffic,
         input,
@@ -395,6 +419,11 @@ impl App {
         if !shadow {
             self.renderer
                 .draw_textured(&self.nameboard, &self.name_tex, &uniforms.view_proj);
+            self.renderer.draw_textured(
+                &self.booking_board,
+                &self.booking_tex,
+                &uniforms.view_proj,
+            );
         }
 
         for train in &self.trains {
@@ -435,8 +464,9 @@ impl App {
         }
 
         self.draw_people(shadow, uniforms);
-
         if !shadow {
+            self.renderer
+                .draw_glazing(&self.station_glass, &uniforms.view_proj);
             self.draw_cumulus(uniforms);
             self.draw_smoke(uniforms);
             self.draw_signals(uniforms);
@@ -470,28 +500,51 @@ impl App {
                 body * Mat4::from_translation(joints.head) * Mat4::from_rotation_y(pose.head_yaw),
                 pose.skin,
             );
-            draw(
-                &self.fig_torso,
-                body * Mat4::from_translation(joints.hip),
-                pose.coat,
-            );
-            for (shoulder, angle) in [
-                (joints.shoulder_l, pose.arm_l),
-                (joints.shoulder_r, pose.arm_r),
-            ] {
-                draw(
-                    &self.fig_arm,
-                    body * Mat4::from_translation(shoulder) * Mat4::from_rotation_x(angle),
-                    pose.coat,
-                );
-            }
             if pose.skirt {
                 draw(
-                    &self.fig_skirt,
+                    &self.fig_neck,
+                    body * Mat4::from_translation(Vec3::new(0.0, joints.shoulder_l.y, 0.0)),
+                    pose.skin,
+                );
+                draw(
+                    &self.fig_bodice,
                     body * Mat4::from_translation(joints.hip),
                     pose.coat,
                 );
+                draw(
+                    &self.fig_skirt,
+                    body * Mat4::from_translation(joints.hip),
+                    pose.skirt_color,
+                );
+                draw(
+                    &self.fig_bustle,
+                    body * Mat4::from_translation(joints.hip),
+                    pose.skirt_color,
+                );
             } else {
+                draw(
+                    &self.fig_torso,
+                    body * Mat4::from_translation(joints.hip),
+                    pose.coat,
+                );
+            }
+            for (shoulder, angle, bag) in [
+                (joints.shoulder_l, pose.arm_l, pose.bag),
+                (joints.shoulder_r, pose.arm_r, false),
+            ] {
+                let arm = body * Mat4::from_translation(shoulder) * Mat4::from_rotation_x(angle);
+                draw(&self.fig_arm, arm, pose.coat);
+                let hand = arm * Mat4::from_translation(Vec3::new(0.0, -joints.arm_len, 0.0));
+                draw(&self.fig_hand, hand, pose.skin);
+                if bag {
+                    draw(
+                        &self.fig_bag,
+                        hand * Mat4::from_translation(Vec3::new(0.0, -0.03, 0.02)),
+                        [0.28, 0.16, 0.12],
+                    );
+                }
+            }
+            if !pose.skirt {
                 for (hip, angle) in [(joints.hip_l, pose.leg_l), (joints.hip_r, pose.leg_r)] {
                     let leg = body * Mat4::from_translation(hip) * Mat4::from_rotation_x(angle);
                     draw(&self.fig_leg, leg, pose.trouser);
@@ -591,6 +644,14 @@ impl App {
             self.renderer
                 .draw_emissive(&self.lamp, &glow, &uniforms.view_proj, color, 0.28);
         }
+        let hall = scene::booking_lamp();
+        let warm = [1.0, 0.78, 0.42];
+        let bulb = Mat4::from_translation(hall) * Mat4::from_scale(Vec3::splat(0.10));
+        self.renderer
+            .draw_emissive(&self.lamp, &bulb, &uniforms.view_proj, warm, 1.0);
+        let glow = Mat4::from_translation(hall) * Mat4::from_scale(Vec3::splat(0.28));
+        self.renderer
+            .draw_emissive(&self.lamp, &glow, &uniforms.view_proj, warm, 0.35);
     }
 }
 
@@ -860,6 +921,52 @@ fn bind_ios_gestures() -> Result<(), JsValue> {
     )?;
     prevent.forget();
     Ok(())
+}
+
+fn bake_booking_board() -> Result<HtmlCanvasElement, JsValue> {
+    let document = web_sys::window()
+        .and_then(|window| window.document())
+        .ok_or_else(|| JsValue::from_str("no document"))?;
+    let canvas: HtmlCanvasElement = document.create_element("canvas")?.dyn_into()?;
+    canvas.set_width(1024);
+    canvas.set_height(192);
+    let ctx: CanvasRenderingContext2d = canvas
+        .get_context("2d")?
+        .ok_or_else(|| JsValue::from_str("no 2d context"))?
+        .dyn_into()?;
+    ctx.set_fill_style_str("#F4F1E6");
+    ctx.fill_rect(0.0, 0.0, 1024.0, 192.0);
+    ctx.set_fill_style_str("#1F5E3A");
+    ctx.fill_rect(10.0, 10.0, 1004.0, 172.0);
+    ctx.set_font("bold 78px \"Gill Sans\", \"Gill Sans MT\", Calibri, Arial, sans-serif");
+    ctx.set_fill_style_str("#F7F6F2");
+    ctx.set_text_align("center");
+    ctx.set_text_baseline("middle");
+    ctx.fill_text("BOOKING OFFICE", 512.0, 96.0)?;
+    Ok(canvas)
+}
+
+fn booking_board_mesh(renderer: &Renderer) -> Result<GpuMesh, JsValue> {
+    let board = scene::booking_board();
+    let normal = Vec3::new(0.0, 0.0, board.face);
+    let right = Vec3::X;
+    let center = board.center + normal * 0.05;
+    let hw = board.width * 0.5;
+    let hh = board.height * 0.5;
+    let corners = [
+        (center - right * hw - Vec3::Y * hh, 0.0_f32, 0.0_f32),
+        (center + right * hw - Vec3::Y * hh, 1.0, 0.0),
+        (center + right * hw + Vec3::Y * hh, 1.0, 1.0),
+        (center - right * hw + Vec3::Y * hh, 0.0, 1.0),
+    ];
+    let mut vertices = Vec::new();
+    for (point, u, v) in corners {
+        vertices.extend_from_slice(&[
+            point.x, point.y, point.z, normal.x, normal.y, normal.z, u, v,
+        ]);
+    }
+    // Wound so the face toward the forecourt (−Z) is the front.
+    renderer.upload_uv(&vertices, &[0, 2, 1, 0, 3, 2])
 }
 
 fn bake_nameboard() -> Result<HtmlCanvasElement, JsValue> {

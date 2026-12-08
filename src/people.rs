@@ -11,15 +11,17 @@ use glam::{Mat3, Mat4, Vec3};
 
 use crate::geom::{MeshBuilder, MeshData, VERTEX_FLOATS};
 use crate::scene::{
-    BRIDGE_LANDING, BRIDGE_X, COACH_BODY_TOP, COACH_SILL, DECK_Y, FLIGHT_RUN, FLIGHT_STEPS,
+    BRIDGE_LANDING, BRIDGE_X, COACH_BODY_TOP, DECK_Y, FLIGHT_RUN, FLIGHT_STEPS,
     LANDING_HALF_X, PLATFORM_TOP, SIM_CYCLE, TRACK_Z,
 };
 
-/// Head height of a standing figure, from the coach. The door's lower panel
-/// ends at the window sill; the crown sits a little above that, still under
-/// the eaves, which is where a person reads next to this stock.
-pub const FIGURE_HEIGHT: f32 =
-    (COACH_SILL - PLATFORM_TOP) + (COACH_BODY_TOP - COACH_SILL) * 0.38;
+/// The compartment door fills the side from the platform (level with the
+/// solebar) up to the eaves. Adults are 87.5% of that opening.
+pub const COACH_DOOR_OPENING: f32 = COACH_BODY_TOP - PLATFORM_TOP;
+pub const FIGURE_HEIGHT: f32 = COACH_DOOR_OPENING * 0.875;
+/// Station doorway, the brown door leaf on the platform front. People stay
+/// well under it. The canopy soffit is another 2.55 above the platform.
+pub const STATION_DOOR_HEIGHT: f32 = 1.60;
 
 /// 1.4 m/s, with a metre taken from the figure itself (a person is 1.7 m).
 const PERSON_METRES: f32 = 1.70;
@@ -43,11 +45,14 @@ pub struct Spot {
 struct Style {
     skirt: bool,
     coat: [f32; 3],
+    skirt_color: [f32; 3],
     trouser: [f32; 3],
     skin: [f32; 3],
     hat: u8,
     hat_color: [f32; 3],
     scale: f32,
+    bag: bool,
+    parasol: bool,
 }
 
 pub struct Joints {
@@ -59,15 +64,22 @@ pub struct Joints {
     pub hip_l: Vec3,
     pub hip_r: Vec3,
     pub leg_len: f32,
+    pub arm_len: f32,
 }
 
 pub struct FigureParts {
     pub head: MeshData,
+    pub neck: MeshData,
     pub torso: MeshData,
+    pub bodice: MeshData,
     pub arm: MeshData,
+    pub hand: MeshData,
     pub leg: MeshData,
     pub skirt: MeshData,
+    pub bustle: MeshData,
     pub shoe: MeshData,
+    pub bag: MeshData,
+    pub parasol: MeshData,
     pub hats: [MeshData; 4],
 }
 
@@ -84,6 +96,9 @@ pub struct WalkerPose {
     pub trouser: [f32; 3],
     pub hat_color: [f32; 3],
     pub shoe: [f32; 3],
+    pub skirt_color: [f32; 3],
+    pub bag: bool,
+    pub parasol: bool,
     pub arm_l: f32,
     pub arm_r: f32,
     pub leg_l: f32,
@@ -99,14 +114,13 @@ struct Route {
 
 pub fn joints() -> Joints {
     let h = FIGURE_HEIGHT;
-    let head_r = 0.080 * h;
-    let head = Vec3::new(0.0, h - head_r, 0.0);
-    let hip_y = 0.46 * h;
-    let top_y = 0.845 * h;
-    let shoulder_y = hip_y + (top_y - hip_y) * 0.94;
-    let shoulder_x = 0.090 * h;
-    let hip_x = 0.052 * h;
-    let leg_r = 0.042 * h;
+    let head_r = 0.086 * h;
+    let head = Vec3::new(0.0, h - head_r * 0.92, 0.0);
+    let hip_y = 0.50 * h;
+    let shoulder_y = 0.78 * h;
+    let shoulder_x = 0.118 * h;
+    let hip_x = 0.055 * h;
+    let leg_r = 0.040 * h;
     Joints {
         head,
         hat: head + Vec3::Y * (head_r * 0.86),
@@ -116,52 +130,138 @@ pub fn joints() -> Joints {
         hip_l: Vec3::new(-hip_x, hip_y, 0.0),
         hip_r: Vec3::new(hip_x, hip_y, 0.0),
         leg_len: hip_y - leg_r,
+        arm_len: 0.30 * h,
     }
 }
 
 pub fn figure_parts() -> FigureParts {
     let h = FIGURE_HEIGHT;
     let j = joints();
-    let head_r = 0.080 * h;
-    let leg_r = 0.042 * h;
-    let arm_r = 0.026 * h;
+    let head_r = 0.086 * h;
+    let leg_r = 0.040 * h;
+    let arm_r = 0.022 * h;
     let arm_len = 0.30 * h;
+    let skirt_drop = j.hip.y - 0.012 * h;
     FigureParts {
         head: part(0.06, |mesh| {
             mesh.add_smooth_ellipsoid(Vec3::ZERO, Vec3::splat(head_r), WHITE);
         }),
-        torso: part(0.28, |mesh| {
-            let top = j.shoulder_l.y - j.hip.y + 0.02 * h;
-            mesh.add_smooth_frustum(
-                Vec3::ZERO,
-                Vec3::Y * top,
-                0.115 * h,
-                0.078 * h,
-                10,
+        neck: part(0.05, |mesh| {
+            mesh.add_smooth_capsule(
+                Vec3::new(0.0, -0.02 * h, 0.0),
+                Vec3::new(0.0, 0.045 * h, 0.0),
+                0.032 * h,
                 WHITE,
             );
         }),
-        arm: part(0.22, |mesh| {
+        torso: part(0.22, |mesh| {
+            let top = j.shoulder_l.y - j.hip.y + 0.04 * h;
+            mesh.add_smooth_frustum(Vec3::ZERO, Vec3::Y * top, 0.125 * h, 0.096 * h, 12, WHITE);
+        }),
+        bodice: part(0.18, |mesh| {
+            let height = j.shoulder_l.y - j.hip.y + 0.03 * h;
+            mesh.add_lathe_y(
+                Vec3::ZERO,
+                height,
+                8,
+                14,
+                |t| bodice_radius(h, t),
+                |_| WHITE,
+            );
+        }),
+        arm: part(0.16, |mesh| {
             mesh.add_smooth_capsule(Vec3::ZERO, Vec3::new(0.0, -arm_len, 0.0), arm_r, WHITE);
         }),
-        leg: part(0.18, |mesh| {
+        hand: part(0.08, |mesh| {
+            mesh.add_smooth_ellipsoid(
+                Vec3::ZERO,
+                Vec3::new(0.020 * h, 0.026 * h, 0.016 * h),
+                WHITE,
+            );
+        }),
+        leg: part(0.14, |mesh| {
             mesh.add_smooth_capsule(Vec3::ZERO, Vec3::new(0.0, -j.leg_len, 0.0), leg_r, WHITE);
         }),
-        skirt: part(0.22, |mesh| {
-            mesh.add_smooth_frustum(
-                Vec3::new(0.0, -(j.hip.y - 0.02 * h), 0.0),
-                Vec3::ZERO,
-                0.155 * h,
-                0.095 * h,
-                12,
+        skirt: part(0.12, |mesh| {
+            let hem = [0.62, 0.60, 0.58];
+            mesh.add_lathe_y(
+                Vec3::new(0.0, -skirt_drop, 0.0),
+                skirt_drop,
+                10,
+                16,
+                |t| bell_radius(h, t),
+                |t| {
+                    if t < 0.14 {
+                        hem
+                    } else {
+                        WHITE
+                    }
+                },
+            );
+        }),
+        bustle: part(0.12, |mesh| {
+            mesh.add_smooth_ellipsoid(
+                Vec3::new(0.0, 0.02 * h, -0.045 * h),
+                Vec3::new(0.055 * h, 0.040 * h, 0.048 * h),
                 WHITE,
             );
         }),
         shoe: part(0.08, |mesh| {
-            mesh.add_smooth_ellipsoid(Vec3::ZERO, Vec3::splat(leg_r * 1.12), WHITE);
+            mesh.add_smooth_ellipsoid(
+                Vec3::ZERO,
+                Vec3::new(leg_r * 1.15, leg_r * 0.85, leg_r * 1.7),
+                WHITE,
+            );
+        }),
+        bag: part(0.1, |mesh| {
+            mesh.add_smooth_ellipsoid(
+                Vec3::ZERO,
+                Vec3::new(0.028 * h, 0.034 * h, 0.016 * h),
+                WHITE,
+            );
+        }),
+        parasol: part(0.1, |mesh| {
+            mesh.add_smooth_capsule(
+                Vec3::ZERO,
+                Vec3::Y * (0.42 * h),
+                0.008 * h,
+                WHITE,
+            );
+            mesh.add_lathe_y(
+                Vec3::Y * (0.34 * h),
+                0.06 * h,
+                3,
+                12,
+                |t| 0.012 * h + (0.11 * h) * (1.0 - t),
+                |_| WHITE,
+            );
         }),
         hats: [top_hat(h), bowler(h), flat_cap(h), bonnet(h)],
     }
+}
+
+fn bodice_radius(h: f32, t: f32) -> f32 {
+    let waist = 0.052 * h;
+    let bust = 0.074 * h;
+    let shoulder = 0.086 * h;
+    if t < 0.40 {
+        let u = smoothstep(0.0, 1.0, t / 0.40);
+        waist + (bust - waist) * u
+    } else {
+        let u = (t - 0.40) / 0.60;
+        bust + (shoulder - bust) * u
+    }
+}
+
+/// `t = 0` at the hem, `t = 1` at the waist. Full through the lower half,
+/// then gathered into the waist.
+fn bell_radius(h: f32, t: f32) -> f32 {
+    let waist = 0.055 * h;
+    let hem = 0.205 * h;
+    let u = 1.0 - t;
+    let flare = u.powf(0.62);
+    let round = (u * std::f32::consts::PI).sin();
+    waist + (hem - waist) * flare * (0.78 + 0.22 * round)
 }
 
 pub fn standing_spots() -> &'static [Spot] {
@@ -176,7 +276,7 @@ pub fn standing_spots() -> &'static [Spot] {
         Spot { x: 1.40, z: -3.30, yaw: 0.12, porter: false },
         Spot { x: -0.30, z: -3.52, yaw: -1.05, porter: false },
         Spot { x: -0.88, z: -3.16, yaw: 2.05, porter: false },
-        Spot { x: -5.10, z: -3.34, yaw: -0.08, porter: false },
+        Spot { x: -6.45, z: -3.40, yaw: -0.15, porter: false },
         Spot { x: 0.90, z: -3.80, yaw: 0.2, porter: true },
         Spot { x: 6.95, z: 3.20, yaw: PI, porter: false },
         Spot { x: 7.38, z: 3.58, yaw: -PI * 0.5, porter: false },
@@ -185,7 +285,7 @@ pub fn standing_spots() -> &'static [Spot] {
         Spot { x: 1.15, z: 3.36, yaw: PI + 0.1, porter: false },
         Spot { x: -0.20, z: 3.62, yaw: PI + 0.5, porter: false },
         Spot { x: -0.82, z: 3.22, yaw: PI - 0.45, porter: false },
-        Spot { x: -5.05, z: 3.42, yaw: PI, porter: false },
+        Spot { x: -6.40, z: 3.55, yaw: PI, porter: false },
     ]
 }
 
@@ -230,6 +330,9 @@ pub fn walker_pose(index: usize, time: f32) -> WalkerPose {
         trouser: style.trouser,
         hat_color: style.hat_color,
         shoe: SHOE,
+        skirt_color: style.skirt_color,
+        bag: style.bag,
+        parasol: style.parasol,
         arm_l: -arm,
         arm_r: arm,
         leg_l: if style.skirt { 0.0 } else { leg },
@@ -240,8 +343,20 @@ pub fn walker_pose(index: usize, time: f32) -> WalkerPose {
 fn walker_style(index: usize) -> Style {
     match index {
         0 => man([0.11, 0.14, 0.26], [0.08, 0.08, 0.10], 2, [0.10, 0.10, 0.11], 1.0),
-        1 => woman([0.55, 0.33, 0.38], 4, [0.36, 0.22, 0.24], 0.97),
-        2 => woman([0.34, 0.40, 0.52], 4, [0.22, 0.18, 0.16], 1.02),
+        1 => woman(
+            [0.18, 0.22, 0.38],
+            [0.55, 0.28, 0.34],
+            [0.36, 0.22, 0.24],
+            0.97,
+            true,
+        ),
+        2 => woman(
+            [0.42, 0.24, 0.30],
+            [0.30, 0.36, 0.48],
+            [0.22, 0.16, 0.14],
+            1.02,
+            true,
+        ),
         3 => man([0.30, 0.18, 0.12], [0.16, 0.14, 0.13], 3, [0.24, 0.16, 0.10], 0.98),
         4 => man([0.12, 0.12, 0.13], [0.18, 0.18, 0.20], 1, [0.08, 0.08, 0.09], 1.04),
         _ => man([0.36, 0.36, 0.38], [0.14, 0.15, 0.18], 3, [0.28, 0.22, 0.16], 0.96),
@@ -252,23 +367,35 @@ fn man(coat: [f32; 3], trouser: [f32; 3], hat: u8, hat_color: [f32; 3], scale: f
     Style {
         skirt: false,
         coat,
+        skirt_color: coat,
         trouser,
         skin: [0.76, 0.58, 0.44],
         hat,
         hat_color,
         scale,
+        bag: false,
+        parasol: false,
     }
 }
 
-fn woman(coat: [f32; 3], hat: u8, hat_color: [f32; 3], scale: f32) -> Style {
+fn woman(
+    jacket: [f32; 3],
+    skirt: [f32; 3],
+    hat_color: [f32; 3],
+    scale: f32,
+    bag: bool,
+) -> Style {
     Style {
         skirt: true,
-        coat,
-        trouser: coat,
+        coat: jacket,
+        skirt_color: skirt,
+        trouser: skirt,
         skin: [0.80, 0.62, 0.50],
-        hat,
+        hat: 4,
         hat_color,
         scale,
+        bag,
+        parasol: false,
     }
 }
 
@@ -277,11 +404,14 @@ fn style_for(rng: &mut Rng, porter: bool) -> Style {
         return Style {
             skirt: false,
             coat: [0.10, 0.13, 0.22],
+            skirt_color: [0.10, 0.13, 0.22],
             trouser: [0.08, 0.08, 0.09],
             skin: [0.66, 0.46, 0.34],
             hat: 3,
             hat_color: [0.09, 0.10, 0.12],
             scale: 1.04,
+            bag: false,
+            parasol: false,
         };
     }
     let skin = [
@@ -298,15 +428,24 @@ fn style_for(rng: &mut Rng, porter: bool) -> Style {
             [0.64, 0.54, 0.40],
             [0.44, 0.24, 0.30],
         ][(rng.f32() * 4.0) as usize % 4];
-        let hat = if rng.f32() < 0.7 { 4 } else { 0 };
+        let dress = [
+            [0.62, 0.32, 0.36],
+            [0.32, 0.40, 0.55],
+            [0.72, 0.62, 0.46],
+            [0.48, 0.22, 0.32],
+        ][(rng.f32() * 4.0) as usize % 4];
+        let parasol = rng.f32() < 0.45;
         Style {
             skirt: true,
             coat,
-            trouser: coat,
+            skirt_color: dress,
+            trouser: dress,
             skin,
-            hat,
-            hat_color: [0.28, 0.20, 0.16],
+            hat: 4,
+            hat_color: [0.32, 0.22, 0.18],
             scale,
+            bag: !parasol,
+            parasol,
         }
     } else {
         let coat = [
@@ -328,6 +467,7 @@ fn style_for(rng: &mut Rng, porter: bool) -> Style {
         Style {
             skirt: false,
             coat,
+            skirt_color: coat,
             trouser: [
                 coat[0] * 0.75 + 0.04,
                 coat[1] * 0.75 + 0.04,
@@ -337,6 +477,8 @@ fn style_for(rng: &mut Rng, porter: bool) -> Style {
             hat,
             hat_color: [0.14, 0.12, 0.11],
             scale,
+            bag: false,
+            parasol: false,
         }
     }
 }
@@ -347,28 +489,68 @@ fn assemble(parts: &FigureParts, style: Style, arm_l: f32, arm_r: f32, leg_l: f3
     let put = |out: &mut MeshData, mesh: &MeshData, color: [f32; 3], xform: Mat4| {
         append(out, transform_mesh(paint(mesh.clone(), color), xform));
     };
-    put(&mut out, &parts.torso, style.coat, Mat4::from_translation(j.hip));
     put(
         &mut out,
         &parts.head,
         style.skin,
         Mat4::from_translation(j.head),
     );
-    put(
-        &mut out,
-        &parts.arm,
-        style.coat,
-        Mat4::from_translation(j.shoulder_l) * Mat4::from_rotation_x(arm_l),
-    );
-    put(
-        &mut out,
-        &parts.arm,
-        style.coat,
-        Mat4::from_translation(j.shoulder_r) * Mat4::from_rotation_x(arm_r),
-    );
     if style.skirt {
-        put(&mut out, &parts.skirt, style.coat, Mat4::from_translation(j.hip));
+        put(
+            &mut out,
+            &parts.neck,
+            style.skin,
+            Mat4::from_translation(j.shoulder_l * 0.0 + Vec3::new(0.0, j.shoulder_l.y, 0.0)),
+        );
+        put(&mut out, &parts.bodice, style.coat, Mat4::from_translation(j.hip));
+        put(
+            &mut out,
+            &parts.skirt,
+            style.skirt_color,
+            Mat4::from_translation(j.hip),
+        );
+        put(
+            &mut out,
+            &parts.bustle,
+            style.skirt_color,
+            Mat4::from_translation(j.hip),
+        );
     } else {
+        put(&mut out, &parts.torso, style.coat, Mat4::from_translation(j.hip));
+    }
+    let arm_l_m = Mat4::from_translation(j.shoulder_l) * Mat4::from_rotation_x(arm_l);
+    let arm_r_m = Mat4::from_translation(j.shoulder_r) * Mat4::from_rotation_x(arm_r);
+    put(&mut out, &parts.arm, style.coat, arm_l_m);
+    put(&mut out, &parts.arm, style.coat, arm_r_m);
+    put(
+        &mut out,
+        &parts.hand,
+        style.skin,
+        arm_l_m * Mat4::from_translation(Vec3::new(0.0, -j.arm_len, 0.0)),
+    );
+    put(
+        &mut out,
+        &parts.hand,
+        style.skin,
+        arm_r_m * Mat4::from_translation(Vec3::new(0.0, -j.arm_len, 0.0)),
+    );
+    if style.bag {
+        put(
+            &mut out,
+            &parts.bag,
+            [0.28, 0.16, 0.12],
+            arm_l_m * Mat4::from_translation(Vec3::new(0.0, -j.arm_len - 0.02 * FIGURE_HEIGHT, 0.03 * FIGURE_HEIGHT)),
+        );
+    }
+    if style.parasol {
+        put(
+            &mut out,
+            &parts.parasol,
+            [0.20, 0.16, 0.28],
+            arm_r_m * Mat4::from_translation(Vec3::new(0.0, -j.arm_len * 0.35, 0.0)),
+        );
+    }
+    if !style.skirt {
         for (hip, angle) in [(j.hip_l, leg_l), (j.hip_r, leg_r)] {
             let leg = Mat4::from_translation(hip) * Mat4::from_rotation_x(angle);
             put(&mut out, &parts.leg, style.trouser, leg);
@@ -451,7 +633,8 @@ fn footbridge() -> Route {
     };
     let mut points = flight(near_z, true);
     points.extend(flight(far_z, false));
-    route(points, 120.0)
+    // 90 s divides the cycle and keeps the climb near the new walking speed.
+    route(points, 90.0)
 }
 
 fn route(points: Vec<Vec3>, period: f32) -> Route {
@@ -558,23 +741,32 @@ fn flat_cap(h: f32) -> MeshData {
 fn bonnet(h: f32) -> MeshData {
     part(0.10, |mesh| {
         mesh.add_smooth_ellipsoid(
-            Vec3::new(0.0, 0.04 * h, -0.01 * h),
-            Vec3::new(0.100 * h, 0.065 * h, 0.095 * h),
+            Vec3::new(0.0, 0.055 * h, -0.01 * h),
+            Vec3::new(0.100 * h, 0.070 * h, 0.105 * h),
             WHITE,
         );
+        // A brim that stands well clear of the head.
+        mesh.add_lathe_y(
+            Vec3::new(0.0, 0.012 * h, 0.02 * h),
+            0.012 * h,
+            1,
+            16,
+            |_| 0.175 * h,
+            |_| WHITE,
+        );
         mesh.add_smooth_ellipsoid(
-            Vec3::new(0.0, 0.02 * h, 0.06 * h),
-            Vec3::new(0.090 * h, 0.012 * h, 0.035 * h),
-            WHITE,
+            Vec3::new(0.0, 0.03 * h, 0.09 * h),
+            Vec3::new(0.150 * h, 0.010 * h, 0.055 * h),
+            [0.78, 0.76, 0.72],
         );
     })
 }
 
 fn paint(mut mesh: MeshData, color: [f32; 3]) -> MeshData {
     for vertex in mesh.vertices.chunks_mut(VERTEX_FLOATS) {
-        vertex[6] = color[0];
-        vertex[7] = color[1];
-        vertex[8] = color[2];
+        vertex[6] *= color[0];
+        vertex[7] *= color[1];
+        vertex[8] *= color[2];
     }
     mesh
 }
@@ -622,15 +814,23 @@ impl Rng {
 mod tests {
     use super::*;
     use crate::scene::{
-        block_signals, nameboard_faces, CANOPY_COLUMNS_X, NAMEBOARD_W, PLATFORM_DEPTH,
-        STATION_X0, STATION_X1,
+        block_signals, nameboard_faces, platform_inner_edge, CANOPY_COLUMNS_X, NAMEBOARD_W,
+        PLATFORM_DEPTH, STATION_X0, STATION_X1,
     };
 
     #[test]
     fn height_follows_the_coach_and_the_walk_is_a_stroll() {
-        let panel = COACH_SILL - PLATFORM_TOP;
-        assert!(FIGURE_HEIGHT > panel * 1.45, "taller than the door's lower panel");
-        assert!(FIGURE_HEIGHT < COACH_BODY_TOP - PLATFORM_TOP, "still under the eaves");
+        let fraction = FIGURE_HEIGHT / COACH_DOOR_OPENING;
+        assert!(
+            (fraction - 0.875).abs() < 1e-3,
+            "adults should be 87.5% of the coach door, got {fraction}"
+        );
+        assert!(FIGURE_HEIGHT < STATION_DOOR_HEIGHT - 0.45, "under the station door");
+        assert!(FIGURE_HEIGHT < 2.55 - 0.8, "under the canopy");
+        let rise = (DECK_Y - PLATFORM_TOP) / (FLIGHT_STEPS as f32 - 1.0);
+        // The flight was built for the toy bridge, so a riser is most of a
+        // thigh rather than a mid-shin. People follow the doors, not that step.
+        assert!(rise / FIGURE_HEIGHT > 0.5, "riser {rise} vs height {FIGURE_HEIGHT}");
         let metres = FIGURE_HEIGHT / WALK_SPEED * 1.4;
         assert!((metres - 1.70).abs() < 1e-3);
     }

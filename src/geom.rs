@@ -119,6 +119,101 @@ impl MeshBuilder {
         self.add_tri(p0, p2, p3, color, interior);
     }
 
+    /// Box whose edges follow three axes. `size` is the full edge length on each.
+    pub fn add_oriented_box(
+        &mut self,
+        center: Vec3,
+        axis_x: Vec3,
+        axis_y: Vec3,
+        axis_z: Vec3,
+        size: Vec3,
+        color: [f32; 3],
+    ) {
+        let ax = axis_x.normalize() * size.x * 0.5;
+        let ay = axis_y.normalize() * size.y * 0.5;
+        let az = axis_z.normalize() * size.z * 0.5;
+        let p = |sx: f32, sy: f32, sz: f32| center + ax * sx + ay * sy + az * sz;
+        let c000 = p(-1.0, -1.0, -1.0);
+        let c100 = p(1.0, -1.0, -1.0);
+        let c110 = p(1.0, 1.0, -1.0);
+        let c010 = p(-1.0, 1.0, -1.0);
+        let c001 = p(-1.0, -1.0, 1.0);
+        let c101 = p(1.0, -1.0, 1.0);
+        let c111 = p(1.0, 1.0, 1.0);
+        let c011 = p(-1.0, 1.0, 1.0);
+        self.add_quad(c001, c101, c111, c011, color, center);
+        self.add_quad(c100, c000, c010, c110, color, center);
+        self.add_quad(c010, c011, c111, c110, color, center);
+        self.add_quad(c000, c100, c101, c001, color, center);
+        self.add_quad(c100, c110, c111, c101, color, center);
+        self.add_quad(c001, c011, c010, c000, color, center);
+    }
+
+    /// Surface of revolution about Y. `t = 0` is `bottom`, `t = 1` is the top.
+    /// Radius and colour are sampled along that span so a skirt can flare and
+    /// change shade without a stack of creased cones.
+    pub fn add_lathe_y(
+        &mut self,
+        bottom: Vec3,
+        height: f32,
+        bands: u32,
+        sides: u32,
+        radius_at: impl Fn(f32) -> f32,
+        color_at: impl Fn(f32) -> [f32; 3],
+    ) {
+        let bands = bands.max(1);
+        let sides = sides.max(3);
+        let mut rings: Vec<Vec<u32>> = Vec::with_capacity(bands as usize + 1);
+        for b in 0..=bands {
+            let t = b as f32 / bands as f32;
+            let y = bottom.y + height * t;
+            let radius = radius_at(t).max(1e-4);
+            let t0 = (t - 0.5 / bands as f32).clamp(0.0, 1.0);
+            let t1 = (t + 0.5 / bands as f32).clamp(0.0, 1.0);
+            let dy = height * (t1 - t0);
+            let slope = if dy.abs() < 1e-5 {
+                0.0
+            } else {
+                -(radius_at(t1) - radius_at(t0)) / dy
+            };
+            let color = color_at(t);
+            let mut ring = Vec::with_capacity(sides as usize);
+            for s in 0..sides {
+                let theta = s as f32 / sides as f32 * std::f32::consts::TAU;
+                let radial = Vec3::new(theta.cos(), 0.0, theta.sin());
+                let normal = Vec3::new(radial.x, slope, radial.z).normalize();
+                ring.push(self.push(
+                    Vec3::new(bottom.x + radial.x * radius, y, bottom.z + radial.z * radius),
+                    normal,
+                    color,
+                ));
+            }
+            rings.push(ring);
+        }
+        let mid = bottom + Vec3::Y * (height * 0.5);
+        let n = sides as usize;
+        for band in 0..bands as usize {
+            for j in 0..n {
+                let j1 = (j + 1) % n;
+                let a = rings[band][j];
+                let b = rings[band][j1];
+                let c = rings[band + 1][j];
+                let d = rings[band + 1][j1];
+                self.add_indexed_tri(a, b, d, mid);
+                self.add_indexed_tri(a, d, c, mid);
+            }
+        }
+        let bottom_c = self.push(bottom, -Vec3::Y, color_at(0.0));
+        let top = bottom + Vec3::Y * height;
+        let top_c = self.push(top, Vec3::Y, color_at(1.0));
+        let last = rings.len() - 1;
+        for j in 0..n {
+            let j1 = (j + 1) % n;
+            self.add_indexed_tri(bottom_c, rings[0][j1], rings[0][j], mid);
+            self.add_indexed_tri(top_c, rings[last][j], rings[last][j1], mid);
+        }
+    }
+
     pub fn add_box(&mut self, center: Vec3, size: Vec3, color: [f32; 3]) {
         let hx = size.x * 0.5;
         let hy = size.y * 0.5;

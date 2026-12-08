@@ -108,10 +108,53 @@ pub struct TrainAsset {
 pub struct World {
     pub ground: MeshData,
     pub props: MeshData,
+    pub station_glass: MeshData,
     pub cloud: MeshData,
     pub wheel: MeshData,
     pub puff: MeshData,
     pub trains: [TrainAsset; 4],
+}
+
+/// Where the booking-hall lamp hangs, shared by the mesh and the warm glow.
+pub fn booking_lamp() -> Vec3 {
+    let m = station_metrics();
+    m.lamp
+}
+
+struct StationMetrics {
+    bx: f32,
+    bz: f32,
+    bw: f32,
+    bd: f32,
+    bh: f32,
+    door_x: f32,
+    front_z: f32,
+    back_z: f32,
+    floor_y: f32,
+    lamp: Vec3,
+}
+
+fn station_metrics() -> StationMetrics {
+    let inner = platform_inner_edge(TRACK_Z[1]);
+    let bx = -0.6;
+    let bz = inner - 1.85 - 1.15;
+    let bw = 7.0;
+    let bd = 2.3;
+    let bh = 3.15;
+    let door_x = bx + 0.2;
+    let floor_y = PLATFORM_TOP;
+    StationMetrics {
+        bx,
+        bz,
+        bw,
+        bd,
+        bh,
+        door_x,
+        front_z: bz + bd * 0.5,
+        back_z: bz - bd * 0.5,
+        floor_y,
+        lamp: Vec3::new(door_x, floor_y + 2.2, bz),
+    }
 }
 
 /// One fair-weather cumulus. The index picks a different lump layout.
@@ -157,9 +200,10 @@ pub fn build_world() -> World {
     let mut ground = MeshBuilder::new();
     add_ground(&mut ground);
     let mut props = MeshBuilder::new();
+    let mut station_glass = MeshBuilder::new();
     add_tracks(&mut props);
     add_trees_and_flowers(&mut props);
-    add_station(&mut props);
+    add_station(&mut props, &mut station_glass);
     add_town(&mut props);
     add_signals(&mut props);
 
@@ -226,6 +270,7 @@ pub fn build_world() -> World {
     World {
         ground: ground.finish(),
         props: props.finish(),
+        station_glass: station_glass.finish(),
         cloud,
         wheel: wheel.finish(),
         puff: puff.finish(),
@@ -555,7 +600,639 @@ fn signal_places() -> Vec<SignalPlace> {
     places
 }
 
-fn add_station(mesh: &mut MeshBuilder) {
+#[derive(Clone, Copy)]
+struct Opening {
+    x0: f32,
+    x1: f32,
+    y0: f32,
+    y1: f32,
+}
+
+fn add_pierced_wall(
+    mesh: &mut MeshBuilder,
+    x0: f32,
+    x1: f32,
+    y0: f32,
+    y1: f32,
+    z: f32,
+    thick: f32,
+    holes: &[Opening],
+    color: [f32; 3],
+) {
+    let mut holes = holes.to_vec();
+    holes.sort_by(|a, b| a.x0.partial_cmp(&b.x0).unwrap_or(std::cmp::Ordering::Equal));
+    let mut cursor = x0;
+    for hole in &holes {
+        if hole.x0 > cursor + 0.02 {
+            mesh.add_box(
+                Vec3::new((cursor + hole.x0) * 0.5, (y0 + y1) * 0.5, z),
+                Vec3::new(hole.x0 - cursor, y1 - y0, thick),
+                color,
+            );
+        }
+        if hole.y0 > y0 + 0.02 {
+            mesh.add_box(
+                Vec3::new((hole.x0 + hole.x1) * 0.5, (y0 + hole.y0) * 0.5, z),
+                Vec3::new(hole.x1 - hole.x0, hole.y0 - y0, thick),
+                color,
+            );
+        }
+        if y1 > hole.y1 + 0.02 {
+            mesh.add_box(
+                Vec3::new((hole.x0 + hole.x1) * 0.5, (hole.y1 + y1) * 0.5, z),
+                Vec3::new(hole.x1 - hole.x0, y1 - hole.y1, thick),
+                color,
+            );
+        }
+        cursor = hole.x1.max(cursor);
+    }
+    if x1 > cursor + 0.02 {
+        mesh.add_box(
+            Vec3::new((cursor + x1) * 0.5, (y0 + y1) * 0.5, z),
+            Vec3::new(x1 - cursor, y1 - y0, thick),
+            color,
+        );
+    }
+}
+
+fn add_swung_leaf(
+    mesh: &mut MeshBuilder,
+    hinge: Vec3,
+    closed: Vec3,
+    yaw: f32,
+    width: f32,
+    height: f32,
+    color: [f32; 3],
+) {
+    let (s, c) = yaw.sin_cos();
+    let along = Vec3::new(closed.x * c + closed.z * s, 0.0, -closed.x * s + closed.z * c);
+    let normal = Vec3::new(-along.z, 0.0, along.x);
+    let center = hinge + along * (width * 0.5);
+    mesh.add_oriented_box(
+        center,
+        along,
+        Vec3::Y,
+        normal,
+        Vec3::new(width, height, 0.045),
+        color,
+    );
+    // A raised panel, so the leaf reads as a door rather than a plank.
+    mesh.add_oriented_box(
+        center + normal * 0.012,
+        along,
+        Vec3::Y,
+        normal,
+        Vec3::new(width * 0.72, height * 0.72, 0.02),
+        scale_color(color, 0.82),
+    );
+}
+
+fn add_segmental_arch(
+    mesh: &mut MeshBuilder,
+    x: f32,
+    spring_y: f32,
+    z: f32,
+    face: f32,
+    width: f32,
+    stone: [f32; 3],
+) {
+    let saved = mesh.material;
+    let radius = width * 0.55;
+    let voussoirs = 7;
+    mesh.material = 3.4;
+    for i in 0..voussoirs {
+        let a = std::f32::consts::PI * (i as f32 + 0.5) / voussoirs as f32;
+        let px = x + radius * a.cos();
+        let py = spring_y + radius * a.sin() * 0.55;
+        mesh.add_box(
+            Vec3::new(px, py, z + face * 0.05),
+            Vec3::new(0.18, 0.16, 0.10),
+            [0.52, 0.18, 0.13],
+        );
+    }
+    mesh.material = 0.0;
+    mesh.add_box(
+        Vec3::new(x, spring_y + radius * 0.58, z + face * 0.08),
+        Vec3::new(0.20, 0.26, 0.12),
+        stone,
+    );
+    mesh.material = saved;
+}
+
+fn add_sash_opening(
+    mesh: &mut MeshBuilder,
+    glass: &mut MeshBuilder,
+    x: f32,
+    y: f32,
+    z_outer: f32,
+    face: f32,
+    w: f32,
+    h: f32,
+    stone: [f32; 3],
+    frame: [f32; 3],
+) {
+    let hw = w * 0.5;
+    let hh = h * 0.5;
+    mesh.material = 0.0;
+    mesh.add_box(
+        Vec3::new(x, y - hh - 0.04, z_outer + face * 0.03),
+        Vec3::new(w + 0.16, 0.08, 0.10),
+        stone,
+    );
+    add_segmental_arch(mesh, x, y + hh - 0.02, z_outer, face, w, stone);
+    let bar = [0.16, 0.16, 0.17];
+    mesh.specular = 0.15;
+    mesh.add_box(
+        Vec3::new(x, y, z_outer + face * 0.02),
+        Vec3::new(0.035, h, 0.04),
+        bar,
+    );
+    mesh.add_box(
+        Vec3::new(x, y, z_outer + face * 0.02),
+        Vec3::new(w, 0.035, 0.04),
+        bar,
+    );
+    mesh.specular = 0.0;
+    mesh.add_box(
+        Vec3::new(x, y, z_outer + face * 0.015),
+        Vec3::new(w + 0.06, 0.04, 0.05),
+        frame,
+    );
+    let _ = frame;
+    glass.material = 1.35;
+    glass.specular = 0.55;
+    let gz = z_outer + face * 0.01;
+    let c = Vec3::new(x, y, gz);
+    glass.add_quad(
+        c + Vec3::new(-hw + 0.02, -hh + 0.02, 0.0),
+        c + Vec3::new(hw - 0.02, -hh + 0.02, 0.0),
+        c + Vec3::new(hw - 0.02, hh - 0.02, 0.0),
+        c + Vec3::new(-hw + 0.02, hh - 0.02, 0.0),
+        [0.10, 0.13, 0.16],
+        c - Vec3::new(0.0, 0.0, face),
+    );
+    glass.material = 0.0;
+    glass.specular = 0.0;
+}
+
+/// Where the booking-office board sits, facing the forecourt.
+pub struct BookingBoard {
+    pub center: Vec3,
+    pub face: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+pub fn booking_board() -> BookingBoard {
+    let m = station_metrics();
+    BookingBoard {
+        center: Vec3::new(m.door_x, m.floor_y + 2.55, m.back_z - 0.92),
+        face: -1.0,
+        width: 2.15,
+        height: 0.36,
+    }
+}
+
+fn add_station_shell(
+    mesh: &mut MeshBuilder,
+    glass: &mut MeshBuilder,
+    brick: [f32; 3],
+    _brick_dark: [f32; 3],
+    yellow: [f32; 3],
+    stone: [f32; 3],
+    iron: [f32; 3],
+    wood: [f32; 3],
+    door_paint: [f32; 3],
+) {
+    let m = station_metrics();
+    let x0 = m.bx - m.bw * 0.5;
+    let x1 = m.bx + m.bw * 0.5;
+    let y0 = m.floor_y;
+    let y1 = m.floor_y + m.bh;
+    let thick = 0.16;
+    let door_half = 0.50;
+    let door_y0 = y0 + 0.02;
+    let door_y1 = y0 + 1.70;
+    let opening = Opening {
+        x0: m.door_x - door_half,
+        x1: m.door_x + door_half,
+        y0: door_y0,
+        y1: door_y1,
+    };
+    mesh.material = 3.0;
+    add_pierced_wall(
+        mesh,
+        x0,
+        x1,
+        y0,
+        y1,
+        m.front_z - thick * 0.5,
+        thick,
+        &[opening],
+        brick,
+    );
+    let win_w = 0.70;
+    let lower = |cx: f32| Opening {
+        x0: cx - win_w * 0.5,
+        x1: cx + win_w * 0.5,
+        y0: y0 + 0.55,
+        y1: y0 + 1.85,
+    };
+    let upper = |cx: f32| Opening {
+        x0: cx - 0.32,
+        x1: cx + 0.32,
+        y0: y0 + 2.15,
+        y1: y0 + 3.00,
+    };
+    let back_low_y1 = y0 + 2.05;
+    add_pierced_wall(
+        mesh,
+        x0,
+        x1,
+        y0,
+        back_low_y1,
+        m.back_z + thick * 0.5,
+        thick,
+        &[
+            lower(m.door_x - 2.15),
+            opening,
+            lower(m.door_x + 2.15),
+        ],
+        brick,
+    );
+    add_pierced_wall(
+        mesh,
+        x0,
+        x1,
+        back_low_y1,
+        y1,
+        m.back_z + thick * 0.5,
+        thick,
+        &[
+            upper(m.door_x - 2.15),
+            upper(m.door_x),
+            upper(m.door_x + 2.15),
+        ],
+        brick,
+    );
+    mesh.add_box(
+        Vec3::new(x0 + thick * 0.5, (y0 + y1) * 0.5, m.bz),
+        Vec3::new(thick, y1 - y0, m.bd - thick),
+        brick,
+    );
+    mesh.add_box(
+        Vec3::new(x1 - thick * 0.5, (y0 + y1) * 0.5, m.bz),
+        Vec3::new(thick, y1 - y0, m.bd - thick),
+        brick,
+    );
+
+    // Plinth and string courses stay on the outside, and stop at the doors.
+    let plinth = scale_color(brick, 0.72);
+    mesh.material = 3.15;
+    let door_gap = (opening.x0 - 0.05, opening.x1 + 0.05);
+    let win_gap = |cx: f32, half: f32| (cx - half, cx + half);
+    add_course(
+        mesh, x0, x1, m.back_z, m.front_z, y0 + 0.22, 0.40, 0.08, &[door_gap], plinth,
+    );
+    mesh.material = 3.0;
+    add_course(
+        mesh,
+        x0,
+        x1,
+        m.back_z,
+        m.front_z,
+        y0 + 1.15,
+        0.22,
+        0.06,
+        &[
+            win_gap(m.door_x - 2.15, 0.42),
+            door_gap,
+            win_gap(m.door_x + 2.15, 0.42),
+        ],
+        yellow,
+    );
+    add_course(
+        mesh,
+        x0,
+        x1,
+        m.back_z,
+        m.front_z,
+        y0 + 2.45,
+        0.18,
+        0.06,
+        &[
+            win_gap(m.door_x - 2.15, 0.38),
+            win_gap(m.door_x, 0.38),
+            win_gap(m.door_x + 2.15, 0.38),
+        ],
+        yellow,
+    );
+
+    // Both doors swing inward, into the same hall.
+    let leaf_h = door_y1 - door_y0;
+    let leaf_w = door_half - 0.03;
+    let leaf_y = (door_y0 + door_y1) * 0.5;
+    let paint = scale_color(door_paint, 0.85);
+    mesh.material = 0.0;
+    // Platform side: inward is -Z.
+    add_swung_leaf(
+        mesh,
+        Vec3::new(opening.x0, leaf_y, m.front_z - thick - 0.02),
+        Vec3::X,
+        1.15,
+        leaf_w,
+        leaf_h,
+        paint,
+    );
+    add_swung_leaf(
+        mesh,
+        Vec3::new(opening.x1, leaf_y, m.front_z - thick - 0.02),
+        -Vec3::X,
+        -1.15,
+        leaf_w,
+        leaf_h,
+        paint,
+    );
+    // Forecourt side: inward is +Z.
+    add_swung_leaf(
+        mesh,
+        Vec3::new(opening.x0, leaf_y, m.back_z + thick + 0.02),
+        Vec3::X,
+        -1.15,
+        leaf_w,
+        leaf_h,
+        paint,
+    );
+    add_swung_leaf(
+        mesh,
+        Vec3::new(opening.x1, leaf_y, m.back_z + thick + 0.02),
+        -Vec3::X,
+        1.15,
+        leaf_w,
+        leaf_h,
+        paint,
+    );
+    add_lintel(
+        mesh,
+        Vec3::new(m.door_x, door_y1 + 0.06, m.front_z + 0.02),
+        1.0,
+        true,
+        door_half * 2.0,
+    );
+
+    let frame = [0.90, 0.88, 0.82];
+    for cx in [m.door_x - 2.15, m.door_x + 2.15] {
+        add_sash_opening(
+            mesh,
+            glass,
+            cx,
+            y0 + 1.20,
+            m.back_z,
+            -1.0,
+            win_w,
+            1.30,
+            stone,
+            frame,
+        );
+    }
+    for cx in [m.door_x - 2.15, m.door_x, m.door_x + 2.15] {
+        add_sash_opening(
+            mesh,
+            glass,
+            cx,
+            y0 + 2.58,
+            m.back_z,
+            -1.0,
+            0.64,
+            0.85,
+            stone,
+            frame,
+        );
+    }
+
+    // Projecting porch on the forecourt side, with steps down off the platform.
+    let porch_z = m.back_z - 0.55;
+    mesh.material = 0.0;
+    for sx in [-1.05_f32, 1.05] {
+        mesh.add_box(
+            Vec3::new(m.door_x + sx, y0 + 0.95, porch_z),
+            Vec3::new(0.28, 1.90, 0.28),
+            stone,
+        );
+    }
+    add_segmental_arch(mesh, m.door_x, door_y1 - 0.05, porch_z, -1.0, 1.7, stone);
+    mesh.add_box(
+        Vec3::new(m.door_x, y0 + 2.28, porch_z),
+        Vec3::new(2.5, 0.16, 0.70),
+        stone,
+    );
+    mesh.add_box(
+        Vec3::new(m.door_x, y0 + 2.55, m.back_z - 0.88),
+        Vec3::new(2.3, 0.40, 0.08),
+        [0.12, 0.28, 0.20],
+    );
+    // A few iron columns under the cornice, the small porte-cochere.
+    mesh.specular = 0.08;
+    for sx in [-0.85_f32, 0.85] {
+        mesh.add_cylinder(
+            Vec3::new(m.door_x + sx, y0, m.back_z - 0.85),
+            Vec3::new(m.door_x + sx, y0 + 2.18, m.back_z - 0.85),
+            0.045,
+            12,
+            iron,
+        );
+    }
+    mesh.specular = 0.0;
+    // Steps from the platform edge down toward the forecourt.
+    let step_rise = 0.155;
+    let step_run = 0.30;
+    for i in 0..4 {
+        let top = y0 - i as f32 * step_rise;
+        let z = m.back_z - 1.15 - i as f32 * step_run;
+        mesh.add_box(
+            Vec3::new(m.door_x, top - step_rise * 0.5, z),
+            Vec3::new(2.3, step_rise, step_run * 0.96),
+            stone,
+        );
+    }
+
+    add_booking_hall(mesh, &m, opening, wood, stone);
+    mesh.material = 0.0;
+}
+
+fn add_course(
+    mesh: &mut MeshBuilder,
+    x0: f32,
+    x1: f32,
+    z0: f32,
+    z1: f32,
+    y: f32,
+    height: f32,
+    thick: f32,
+    gaps: &[(f32, f32)],
+    color: [f32; 3],
+) {
+    let z_mid = (z0 + z1) * 0.5;
+    let depth = z1 - z0;
+    mesh.add_box(
+        Vec3::new(x0 + thick * 0.5, y, z_mid),
+        Vec3::new(thick, height, depth),
+        color,
+    );
+    mesh.add_box(
+        Vec3::new(x1 - thick * 0.5, y, z_mid),
+        Vec3::new(thick, height, depth),
+        color,
+    );
+    let mut gaps = gaps.to_vec();
+    gaps.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    for edge in [z0 + thick * 0.5, z1 - thick * 0.5] {
+        let mut cursor = x0;
+        for (a, b) in &gaps {
+            if *a > cursor + 0.04 {
+                mesh.add_box(
+                    Vec3::new((cursor + *a) * 0.5, y, edge),
+                    Vec3::new(*a - cursor, height, thick),
+                    color,
+                );
+            }
+            cursor = (*b).max(cursor);
+        }
+        if x1 > cursor + 0.04 {
+            mesh.add_box(
+                Vec3::new((cursor + x1) * 0.5, y, edge),
+                Vec3::new(x1 - cursor, height, thick),
+                color,
+            );
+        }
+    }
+}
+
+fn add_booking_hall(
+    mesh: &mut MeshBuilder,
+    m: &StationMetrics,
+    door: Opening,
+    wood: [f32; 3],
+    stone: [f32; 3],
+) {
+    let inset = 0.20;
+    let ix0 = m.bx - m.bw * 0.5 + inset;
+    let ix1 = m.bx + m.bw * 0.5 - inset;
+    let iz0 = m.back_z + inset;
+    let iz1 = m.front_z - inset;
+    let y0 = m.floor_y + 0.04;
+    let cream = [0.80, 0.76, 0.64];
+    let green = [0.38, 0.48, 0.40];
+    let dado = y0 + 1.05;
+    mesh.material = 0.0;
+    // Boards, just above the platform slab so the two faces do not fight.
+    mesh.add_box(
+        Vec3::new(m.bx, y0, m.bz),
+        Vec3::new(m.bw - 0.5, 0.04, m.bd - 0.5),
+        [0.52, 0.36, 0.24],
+    );
+    // Painted walls, gapped at both doors.
+    let lining = 0.04;
+    let door_low = Opening {
+        y1: dado,
+        ..door
+    };
+    let door_high = Opening {
+        y0: dado,
+        y1: door.y1,
+        ..door
+    };
+    add_pierced_wall(mesh, ix0, ix1, y0, dado, iz1, lining, &[door_low], cream);
+    add_pierced_wall(
+        mesh,
+        ix0,
+        ix1,
+        dado,
+        y0 + 2.35,
+        iz1,
+        lining,
+        &[door_high],
+        green,
+    );
+    add_pierced_wall(mesh, ix0, ix1, y0, dado, iz0, lining, &[door_low], cream);
+    add_pierced_wall(
+        mesh,
+        ix0,
+        ix1,
+        dado,
+        y0 + 2.35,
+        iz0,
+        lining,
+        &[door_high],
+        green,
+    );
+    mesh.add_box(
+        Vec3::new(ix0, (y0 + dado) * 0.5, m.bz),
+        Vec3::new(lining, dado - y0, iz1 - iz0),
+        cream,
+    );
+    mesh.add_box(
+        Vec3::new(ix0, dado + 0.65, m.bz),
+        Vec3::new(lining, 1.30, iz1 - iz0),
+        green,
+    );
+    mesh.add_box(
+        Vec3::new(ix1, (y0 + dado) * 0.5, m.bz),
+        Vec3::new(lining, dado - y0, iz1 - iz0),
+        cream,
+    );
+    mesh.add_box(
+        Vec3::new(ix1, dado + 0.65, m.bz),
+        Vec3::new(lining, 1.30, iz1 - iz0),
+        green,
+    );
+    // Ticket window in the right-hand wall, set proud of the paint.
+    let counter = Vec3::new(m.door_x + 1.35, y0 + 0.52, m.bz);
+    mesh.add_box(counter, Vec3::new(0.42, 1.00, 1.15), wood);
+    mesh.add_box(
+        counter + Vec3::new(-0.18, 0.62, 0.0),
+        Vec3::new(0.06, 0.55, 0.72),
+        [0.20, 0.16, 0.13],
+    );
+    mesh.add_box(
+        counter + Vec3::new(-0.22, 0.62, 0.0),
+        Vec3::new(0.02, 0.38, 0.52),
+        [0.16, 0.20, 0.22],
+    );
+    // Bench along the other side.
+    add_bench(
+        mesh,
+        Vec3::new(m.door_x - 1.45, m.floor_y, m.bz + 0.15),
+        wood,
+        [0.16, 0.16, 0.17],
+        1.0,
+    );
+    // Clock and a notice, on the forecourt wall beside the rear door,
+    // so they show through the platform doorway.
+    mesh.add_cylinder(
+        Vec3::new(m.door_x + 1.15, y0 + 1.85, iz0 + 0.02),
+        Vec3::new(m.door_x + 1.15, y0 + 1.85, iz0 + 0.08),
+        0.16,
+        16,
+        [0.93, 0.90, 0.82],
+    );
+    mesh.add_box(
+        Vec3::new(m.door_x - 1.2, y0 + 1.7, iz0 + 0.05),
+        Vec3::new(0.55, 0.7, 0.04),
+        [0.15, 0.32, 0.22],
+    );
+    // Shade around the lamp. The bulb itself is drawn emissive each frame.
+    mesh.add_cylinder(
+        m.lamp + Vec3::Y * 0.02,
+        m.lamp + Vec3::Y * 0.16,
+        0.16,
+        12,
+        [0.72, 0.58, 0.36],
+    );
+    let _ = stone;
+}
+
+fn add_station(mesh: &mut MeshBuilder, glass: &mut MeshBuilder) {
     let brick = [0.62, 0.30, 0.22];
     let brick_dark = [0.48, 0.22, 0.18];
     let yellow = [0.78, 0.64, 0.38];
@@ -586,33 +1263,18 @@ fn add_station(mesh: &mut MeshBuilder) {
         coping,
     );
 
-    // Two-storey brick building, set back on the platform.
-    mesh.material = 3.0;
-    let bx = -0.6;
-    let bz = inner_z - 1.85 - 1.15;
-    let bw = 7.0;
-    let bd = 2.3;
-    let bh = 3.15;
+    // Two-storey brick building, hollow so both doors open into one hall.
+    let metrics = station_metrics();
+    let bx = metrics.bx;
+    let bz = metrics.bz;
+    let bw = metrics.bw;
+    let bd = metrics.bd;
+    let bh = metrics.bh;
     let by = platform_top + bh * 0.5;
-    mesh.add_box(Vec3::new(bx, by, bz), Vec3::new(bw, bh, bd), brick);
-    mesh.material = 3.15;
-    mesh.add_box(
-        Vec3::new(bx, platform_top + 0.22, bz),
-        Vec3::new(bw + 0.05, 0.42, bd + 0.05),
-        scale_color(brick, 0.72),
+    add_station_shell(
+        mesh, glass, brick, brick_dark, yellow, stone, iron, wood, door,
     );
     mesh.material = 3.0;
-    // Yellow brick string courses and corner quoins.
-    mesh.add_box(
-        Vec3::new(bx, platform_top + 1.15, bz),
-        Vec3::new(bw + 0.08, 0.28, bd + 0.08),
-        yellow,
-    );
-    mesh.add_box(
-        Vec3::new(bx, platform_top + 2.45, bz),
-        Vec3::new(bw + 0.08, 0.22, bd + 0.08),
-        yellow,
-    );
     for sx in [-1.0_f32, 1.0] {
         for sz in [-1.0_f32, 1.0] {
             mesh.add_box(
@@ -627,10 +1289,10 @@ fn add_station(mesh: &mut MeshBuilder) {
     let saved_wall = mesh.material;
     for (wx, wy) in [
         (-2.1, 2.35),
-        (-0.5, 2.35),
-        (1.2, 2.35),
+        (-0.15, 2.35),
+        (1.45, 2.35),
         (-2.1, 1.15),
-        (1.2, 1.15),
+        (1.55, 1.15),
     ] {
         mesh.material = saved_wall;
         mesh.add_box(
@@ -652,19 +1314,6 @@ fn add_station(mesh: &mut MeshBuilder) {
             0.7,
         );
     }
-    mesh.material = 0.0;
-    mesh.add_box(
-        Vec3::new(bx + 0.2, platform_top + 0.85, face_z),
-        Vec3::new(0.85, 1.6, 0.08),
-        door,
-    );
-    add_lintel(
-        mesh,
-        Vec3::new(bx + 0.2, platform_top + 1.7, face_z),
-        1.0,
-        true,
-        0.85,
-    );
     mesh.material = saved_wall;
 
     // Pitched slate roof with a ridge along the platform.

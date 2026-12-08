@@ -40,7 +40,7 @@ void main() {
     // periodic on the 360 s clock so the fold does not pop.
     if (u_sway > 0.5) {
         float phase = u_pose * 2.5132742 + a_pos.x * 2.2 + a_pos.z * 1.4;
-        float above = clamp((a_pos.y - 0.62) / 0.52, 0.0, 1.0);
+        float above = clamp((a_pos.y - 0.62) / 0.78, 0.0, 1.0);
         float crown = smoothstep(0.58, 1.0, above);
         float turn = sin(u_pose * 1.0471976 + a_pos.x * 1.7);
         pos.x += sin(phase) * 0.014 * above + turn * 0.018 * crown;
@@ -442,7 +442,18 @@ void main() {
         color += vec3(1.0, 0.96, 0.84) * sun;
         color += vec3(1.0, 0.78, 0.52) * glow * 0.28;
     } else {
-        if (u_mode < 0.5 && v_material.z > 0.5 && v_material.z < 1.5) {
+        if (u_mode < 0.5 && v_material.z > 1.2 && v_material.z < 1.5) {
+            // Station glazing. Dark, a little reflective, and open enough
+            // that the booking hall behind the pane still reads.
+            vec3 n = n_lit;
+            vec3 view = normalize(u_camera - v_world);
+            float facing = clamp(abs(dot(n, view)), 0.0, 1.0);
+            float fresnel = 0.10 + 0.70 * pow(1.0 - facing, 4.0);
+            vec3 sky = pow(sky_srgb(clamp(view.y, 0.0, 1.0)), vec3(2.2));
+            vec3 dark = pow(vec3(0.08, 0.10, 0.13), vec3(2.2));
+            color = mix(dark, sky, fresnel * 0.55);
+            frag_alpha = 0.34 + fresnel * 0.28;
+        } else if (u_mode < 0.5 && v_material.z > 0.5 && v_material.z < 1.5) {
             color = glass_color(normalize(v_normal), v_world);
         } else if (u_mode < 0.5) {
             vec3 n = n_lit;
@@ -856,6 +867,18 @@ impl Renderer {
         gl.uniform1f(Some(&self.color.mode), mode);
         gl.bind_vertex_array(Some(&mesh.vao));
         gl.draw_elements_with_i32(Gl::TRIANGLES, mesh.index_count, Gl::UNSIGNED_INT, 0);
+    }
+
+    /// Station window panes. Depth-tested against the hall behind them, not
+    /// written, so the interior shows through the dark reflection.
+    pub fn draw_glazing(&self, mesh: &GpuMesh, view_proj: &Mat4) {
+        let gl = &self.gl;
+        gl.enable(Gl::BLEND);
+        gl.blend_func(Gl::SRC_ALPHA, Gl::ONE_MINUS_SRC_ALPHA);
+        gl.depth_mask(false);
+        self.draw_color(mesh, &Mat4::IDENTITY, view_proj, 0.0);
+        gl.depth_mask(true);
+        gl.disable(Gl::BLEND);
     }
 
     /// Soft world-space smoke. Depth-tested so it sits in the scene, but it
