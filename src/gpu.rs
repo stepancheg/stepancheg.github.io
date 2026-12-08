@@ -103,13 +103,27 @@ vec3 sky_srgb(float up) {
 bool coach_window(vec2 p) {
     for (int i = 0; i < 3; i++) {
         float cx = -3.55 - float(i) * 3.25;
-        if (abs(p.y - 1.12) < 0.17) {
+        if (abs(p.y - 2.15) < 0.34) {
             if (abs(p.x - (cx - 0.65)) < 0.22 || abs(p.x - (cx + 0.55)) < 0.22) {
                 return true;
             }
         }
     }
     return false;
+}
+
+// Cab openings, in the locomotive's local frame. Side panes sit at |z| = 1.004,
+// the front spectacles at x = -0.353 and the rear pane at x = -1.547.
+bool cab_side_window(vec2 p) {
+    return abs(p.x + 0.95) < 0.26 && abs(p.y - 2.10) < 0.22;
+}
+
+bool cab_front_window(vec2 yz) {
+    return abs(yz.x - 2.12) < 0.16 && (abs(yz.y - 0.34) < 0.13 || abs(yz.y + 0.34) < 0.13);
+}
+
+bool cab_rear_window(vec2 yz) {
+    return abs(yz.x - 2.06) < 0.20 && abs(yz.y) < 0.28;
 }
 
 vec3 glass_color(vec3 n, vec3 world) {
@@ -130,23 +144,187 @@ vec3 glass_color(vec3 n, vec3 world) {
     mat3 rot = transpose(mat3(u_model));
     vec3 local = rot * (world - u_model[3].xyz);
     vec3 local_dir = rot * normalize(world - u_camera);
-    float side = local.z >= 0.0 ? 1.0 : -1.0;
-    float z_far = -side * 0.402;
-    if (abs(local_dir.z) > 1e-4) {
+    vec3 n_local = normalize(rot * n);
+    bool through_hit = false;
+    if (abs(n_local.z) >= abs(n_local.x) && abs(local_dir.z) > 1e-4) {
+        float side = local.z >= 0.0 ? 1.0 : -1.0;
+        bool cab = cab_side_window(local.xy);
+        float z_far = -side * (cab ? 1.004 : 1.047);
         float travel = (z_far - local.z) / local_dir.z;
         if (travel > 0.0) {
             vec2 exit_p = local.xy + local_dir.xy * travel;
-            if (coach_window(exit_p)) {
-                vec3 ahead = normalize(world - u_camera);
-                vec3 far_col = ahead.y >= 0.0 ? pow(sky_srgb(ahead.y), vec3(2.2)) : ground;
-                through = far_col * 0.78;
-            }
+            through_hit = cab ? cab_side_window(exit_p) : coach_window(exit_p);
         }
+    } else if (abs(local_dir.x) > 1e-4) {
+        bool front = n_local.x > 0.0;
+        float x_far = front ? -1.547 : -0.353;
+        float travel = (x_far - local.x) / local_dir.x;
+        if (travel > 0.0) {
+            vec2 exit_yz = local.yz + local_dir.yz * travel;
+            through_hit = front ? cab_rear_window(exit_yz) : cab_front_window(exit_yz);
+        }
+    }
+    if (through_hit) {
+        vec3 ahead = normalize(world - u_camera);
+        vec3 far_col = ahead.y >= 0.0 ? pow(sky_srgb(ahead.y), vec3(2.2)) : ground;
+        through = far_col * 0.78;
     }
     vec3 color = mix(through, env, fresnel);
     float vis = shadow_visibility(v_shadow_clip);
     color *= mix(0.62, 1.0, vis);
     return color;
+}
+
+float slate_hash(vec2 p) {
+    return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+// Axes on the roof plane. Up-slope follows the steepest rise. A flat ridge
+// cap has no slope, so its courses run across the ridge instead.
+void roof_axes(vec3 n, out vec3 up_slope, out vec3 along) {
+    vec3 slope = vec3(0.0, 1.0, 0.0) - n * n.y;
+    if (dot(slope, slope) < 0.006) {
+        up_slope = vec3(0.0, 0.0, 1.0);
+        along = vec3(1.0, 0.0, 0.0);
+    } else {
+        up_slope = normalize(slope);
+        along = normalize(cross(n, up_slope));
+    }
+}
+
+// Welsh slate. Courses are about 0.25 m of exposure (0.195 scene units,
+// since 1.12 units is the 1.435 m gauge). The pattern fades once a course
+// is only a pixel or two across, so a distant roof stays a flat grey.
+void roof_surface(vec3 world, float material, inout vec3 n, inout vec3 albedo, inout float gloss) {
+    vec3 up_s;
+    vec3 along;
+    roof_axes(n, up_s, along);
+    bool iron = material > 3.5;
+    bool ridge = !iron && material > 2.2;
+    // 0.25 m exposure. Ridge tiles are a little shorter and run across the cap.
+    float course = iron ? (0.075 * 1.12 / 1.435) : (ridge ? 0.16 : 0.195);
+    float width = iron ? course : (ridge ? 0.34 : 0.32);
+    float v = dot(world, up_s);
+    float u = dot(world, along);
+    float v_fw = max(fwidth(v), 1e-4);
+    float u_fw = max(fwidth(u), 1e-4);
+    float alias = smoothstep(course * 0.4, course * 2.4, v_fw);
+
+    if (iron) {
+        float phase = v / course * 6.2831853;
+        float wave = sin(phase) * (1.0 - alias);
+        vec3 tone = vec3(0.62, 0.64, 0.62) * (0.78 + 0.22 * wave);
+        albedo = pow(tone, vec3(2.2));
+        n = normalize(n + up_s * cos(phase) * 0.5 * (1.0 - alias));
+        gloss = mix(0.05, 0.02, alias);
+        return;
+    }
+
+    float course_f = v / course;
+    float course_i = floor(course_f);
+    float along_f = u / width + mod(course_i, 2.0) * 0.5;
+    float slate_i = floor(along_f);
+    float h = slate_hash(vec2(course_i, slate_i));
+    float h2 = slate_hash(vec2(slate_i + 17.0, course_i * 0.37));
+    vec3 blue = vec3(0.40, 0.46, 0.54);
+    vec3 purple = vec3(0.46, 0.40, 0.50);
+    vec3 tone = mix(blue, purple, smoothstep(0.25, 0.75, h));
+    tone *= mix(0.84, 1.06, h2);
+    float frac_v = fract(course_f);
+    float lip_w = clamp(v_fw / course, 0.045, 0.45);
+    float lip = smoothstep(0.0, lip_w, frac_v);
+    tone *= mix(0.58, 1.0, lip);
+    float joint = min(fract(along_f), 1.0 - fract(along_f));
+    float joint_w = clamp(u_fw / width, 0.02, 0.35);
+    tone *= mix(0.75, 1.0, smoothstep(0.0, joint_w, joint));
+    if (ridge) {
+        tone *= vec3(0.72, 0.73, 0.76);
+    }
+    vec3 average = ridge ? vec3(0.28, 0.30, 0.34) : vec3(0.40, 0.43, 0.47);
+    tone = mix(tone, average, alias);
+    albedo = pow(tone, vec3(2.2));
+    float tilt = (1.0 - alias) * (0.45 - frac_v) * 0.6;
+    n = normalize(n + up_s * tilt);
+    // A little per-slate roughness, still matte.
+    gloss = mix(0.004, 0.018, h2) * (1.0 - alias);
+}
+
+// Flemish bond. 75 mm courses, 215 mm stretchers, 102.5 mm headers, 10 mm
+// joints, at 1.12 units per 1.435 m. Headers sit on the middle of the
+// stretcher below. Courses follow world height so they run through corners.
+void brick_surface(vec3 world, float material, inout vec3 n, inout vec3 albedo, inout float gloss) {
+    vec3 nrm = normalize(n);
+    vec3 side = abs(nrm.z) >= abs(nrm.x) ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 0.0, 1.0);
+    float u = dot(world, side);
+    float v = world.y;
+    float metre = 1.12 / 1.435;
+    float course = 0.075 * metre;
+    float joint = 0.010 * metre;
+    float stretcher = 0.225 * metre;
+    float header = 0.1125 * metre;
+    float repeat_w = stretcher + header;
+    float v_fw = max(fwidth(v), 1e-4);
+    float u_fw = max(fwidth(u), 1e-4);
+    float alias = smoothstep(course * 0.4, course * 2.4, v_fw);
+
+    bool gauged = material > 3.3;
+    float course_f = v / course;
+    float course_i = floor(course_f);
+    // Half a repeat puts the next course's header over the stretcher below.
+    float shift = gauged ? 0.0 : mod(course_i, 2.0) * repeat_w * 0.5;
+    float along = u + shift;
+    float pos = mod(along, repeat_w);
+    if (pos < 0.0) {
+        pos += repeat_w;
+    }
+    bool is_header = !gauged && pos >= stretcher;
+    float brick_w = is_header ? header : (gauged ? header : stretcher);
+    float local = is_header ? pos - stretcher : (gauged ? mod(along, header) : pos);
+    if (gauged && local < 0.0) {
+        local += header;
+    }
+
+    float fv = fract(course_f);
+    float joint_v = max(joint / course, v_fw / course);
+    float mortar_v = 1.0 - smoothstep(joint_v * 0.2, joint_v, fv);
+    float joint_u = max(joint / brick_w, u_fw / brick_w);
+    float mortar_u = 1.0 - smoothstep(joint_u * 0.2, joint_u, local / brick_w);
+    float mortar = clamp(max(mortar_v, gauged ? mortar_u * 0.2 : mortar_u), 0.0, 1.0);
+    mortar *= 1.0 - alias;
+
+    float brick_i = floor(along / repeat_w);
+    float h = slate_hash(vec2(course_i, brick_i + (is_header ? 19.0 : 0.0)));
+    bool stock = v_color.r > 0.55 && v_color.g > v_color.r * 0.72 && v_color.b < v_color.g * 0.85;
+    vec3 lo = stock ? vec3(0.70, 0.56, 0.30) : vec3(0.42, 0.15, 0.11);
+    vec3 hi = stock ? vec3(0.88, 0.74, 0.44) : vec3(0.64, 0.26, 0.17);
+    if (gauged) {
+        lo = vec3(0.40, 0.12, 0.09);
+        hi = vec3(0.55, 0.18, 0.13);
+        stock = false;
+    }
+    vec3 brick = mix(lo, hi, h);
+    if (is_header) {
+        brick *= 0.88;
+    }
+    bool plinth = (material > 3.05 && material < 3.28) || (v < 0.42 && !gauged);
+    if (plinth) {
+        brick *= 0.74;
+    }
+    vec3 mortar_col = stock ? vec3(0.80, 0.76, 0.66) : vec3(0.74, 0.70, 0.64);
+    vec3 tone = mix(brick, mortar_col, mortar);
+    // A darker hairline in the joint so the courses catch the light.
+    tone *= mix(1.0, 0.80, mortar * smoothstep(joint_v, joint_v * 0.35, fv));
+    vec3 average = stock ? vec3(0.78, 0.64, 0.38) : vec3(0.52, 0.20, 0.15);
+    if (gauged) {
+        average = vec3(0.48, 0.15, 0.11);
+    }
+    if (plinth) {
+        average *= 0.78;
+    }
+    tone = mix(tone, average, alias);
+    albedo = pow(tone, vec3(2.2));
+    n = normalize(nrm + vec3(0.0, -0.55, 0.0) * mortar_v * (1.0 - alias) - nrm * mortar * 0.35);
+    gloss = (gauged ? 0.02 : 0.008) * (1.0 - alias);
 }
 
 void main() {
@@ -155,6 +333,15 @@ void main() {
         return;
     }
     vec3 albedo = pow(clamp(v_color, 0.0, 1.0), vec3(2.2));
+    vec3 n_lit = normalize(v_normal);
+    float gloss = max(v_material.x, 0.0);
+    if (u_mode < 0.5 && v_material.z > 1.5) {
+        if (v_material.z > 2.85 && v_material.z < 3.7) {
+            brick_surface(v_world, v_material.z, n_lit, albedo, gloss);
+        } else {
+            roof_surface(v_world, v_material.z, n_lit, albedo, gloss);
+        }
+    }
     vec3 color;
     float frag_alpha = u_alpha;
     if (u_mode > 1.5) {
@@ -166,10 +353,10 @@ void main() {
         color += vec3(1.0, 0.96, 0.84) * sun;
         color += vec3(1.0, 0.78, 0.52) * glow * 0.28;
     } else {
-        if (u_mode < 0.5 && v_material.z > 0.5) {
+        if (u_mode < 0.5 && v_material.z > 0.5 && v_material.z < 1.5) {
             color = glass_color(normalize(v_normal), v_world);
         } else if (u_mode < 0.5) {
-            vec3 n = normalize(v_normal);
+            vec3 n = n_lit;
             vec3 l = normalize(u_light_dir);
             float wrap = clamp(v_material.y, 0.0, 0.85);
             float ndotl = clamp((dot(n, l) + wrap) / (1.0 + wrap), 0.0, 1.0);
@@ -183,7 +370,6 @@ void main() {
             }
             color = base * (ambient + sun);
             vec3 view = normalize(u_camera - v_world);
-            float gloss = max(v_material.x, 0.0);
             float spec = pow(max(dot(n, normalize(l + view)), 0.0), 22.0) * gloss * vis;
             color += spec * vec3(1.0, 0.98, 0.94);
         } else if (u_mode > 1.05 && u_mode < 1.35) {
@@ -194,9 +380,9 @@ void main() {
             vec3 l = normalize(u_light_dir);
             float wrap = 0.65;
             float ndotl = clamp((dot(n, l) + wrap) / (1.0 + wrap), 0.0, 1.0);
-            vec3 lit = mix(vec3(0.42, 0.48, 0.56), vec3(0.93, 0.94, 0.92), ndotl);
+            vec3 lit = mix(vec3(0.58, 0.59, 0.60), vec3(0.98, 0.98, 0.97), ndotl);
             float dense = clamp(u_alpha * 1.4, 0.0, 1.0);
-            lit = mix(lit, lit * vec3(0.70, 0.74, 0.80), dense * 0.55);
+            lit = mix(lit, vec3(0.72, 0.73, 0.74), dense * 0.35);
             color = lit;
             float edge = smoothstep(0.0, 0.72, abs(dot(n, v)));
             frag_alpha = u_alpha * edge;

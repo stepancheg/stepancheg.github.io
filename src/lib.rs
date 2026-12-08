@@ -22,8 +22,9 @@ use web_sys::{
 use crate::geom::MeshBuilder;
 use crate::gpu::{FrameUniforms, GpuMesh, Renderer};
 use crate::scene::{
-    block_occupied, block_signals, cycle_offset, distance_travelled, freight_lap, nameboard_faces,
-    wagon_offset, wagon_order, Service, SmokePuff, Traffic, TrainAsset, WheelSpec, FOG_COLOR,
+    block_occupied, block_signals, cycle_offset, nameboard_faces,
+    puff_appearance, smoke_clearance, wagon_offset, wagon_order, Service, SmokePuff, Traffic,
+    TrainAsset, WheelSpec, FOG_COLOR,
     NAMEBOARD_H, NAMEBOARD_W, SIM_CYCLE,
 };
 
@@ -83,6 +84,8 @@ struct App {
     traffic: Traffic,
     input: Rc<RefCell<Input>>,
     elapsed: f32,
+    /// Seconds since the epoch. Clouds follow this, not the folded cycle.
+    unix_seconds: f64,
     freeze: bool,
     light_dir: Vec3,
     ready: bool,
@@ -186,6 +189,11 @@ fn boot() -> Result<(), JsValue> {
         traffic,
         input,
         elapsed: initial,
+        unix_seconds: if follow_clock {
+            wall_clock_unix()
+        } else {
+            initial as f64
+        },
         freeze: query.freeze,
         light_dir: Vec3::new(-0.48, 0.74, 0.42).normalize(),
         ready: false,
@@ -197,7 +205,7 @@ fn boot() -> Result<(), JsValue> {
 
 fn upload_train(renderer: &Renderer, asset: &TrainAsset) -> Result<Train, JsValue> {
     assert!(
-        (asset.chimney.x - 1.15).abs() < 1e-3 && (asset.chimney.y - 1.72).abs() < 1e-3,
+        (asset.chimney.x - 1.15).abs() < 1e-3 && (asset.chimney.y - 2.55).abs() < 1e-3,
         "locomotive chimney should stay on the smokebox"
     );
     if let Some(last) = asset.wagons.last() {
@@ -254,9 +262,11 @@ impl App {
                 // Background tabs skip frames. Taking the clock, rather than
                 // the clamped frame delta, puts the scene back where a page
                 // that stayed open would be, including across the cycle wrap.
-                self.elapsed = wall_clock_time();
+                self.unix_seconds = wall_clock_unix();
+                self.elapsed = cycle_offset(self.unix_seconds);
             } else {
                 self.elapsed += dt;
+                self.unix_seconds += dt as f64;
             }
             let paused = {
                 let input = self.input.borrow();
@@ -346,7 +356,7 @@ impl App {
 
         draw(&self.sky, Mat4::IDENTITY, MODE_SKY, false);
         for i in 0..7 {
-            let model = cloud_model(i, self.elapsed);
+            let model = cloud_model(i, self.unix_seconds);
             let pos = model.transform_point3(Vec3::ZERO);
             if pos.distance(uniforms.camera) < 10.0 {
                 continue;
@@ -362,13 +372,6 @@ impl App {
 
         for train in &self.trains {
             let x = self.traffic.origin(train.road, train.service);
-            let travelled = match train.service {
-                Service::Passenger => distance_travelled(
-                    &crate::scene::train_runs()[train.road],
-                    self.traffic.passenger_clock(train.road),
-                ),
-                Service::Freight => self.traffic.freight_travelled(train.road),
-            };
             let model = Mat4::from_translation(Vec3::new(x, 0.0, train.track_z))
                 * Mat4::from_rotation_y(if train.direction > 0.0 {
                     0.0
@@ -378,7 +381,9 @@ impl App {
             draw(&train.mesh, model, MODE_LIT, true);
             let spin_wheel =
                 |draw: &dyn Fn(&GpuMesh, Mat4, f32, bool), parent: Mat4, wheel: &WheelSpec| {
-                    let spin = -travelled / wheel.radius;
+                    // Pose, not the cumulative odometer, so a cycle reset that
+                    // puts the train back where it started does not flick the wheels.
+                    let spin = -(train.direction * x) / wheel.radius;
                     let wheel_model = parent
                         * Mat4::from_translation(wheel.local)
                         * Mat4::from_rotation_z(spin)
@@ -389,7 +394,7 @@ impl App {
                 spin_wheel(&draw, model, wheel);
             }
             if !train.wagons.is_empty() {
-                let order = wagon_order(train.road, freight_lap(travelled));
+                let order = wagon_order(train.road, self.traffic.shown_lap(train.road));
                 for (slot, &which) in order.iter().enumerate() {
                     let wagon = &train.wagons[which];
                     let placed =
@@ -410,18 +415,17 @@ impl App {
 
     fn draw_smoke(&self, uniforms: &FrameUniforms) {
         let mut puffs: Vec<SmokePuff> = self.traffic.smoke_puffs();
+        let camera = uniforms.camera;
+        // Farther puffs first, so the plume composites back to front.
         puffs.sort_by(|a, b| {
-            b.age
-                .partial_cmp(&a.age)
-                .unwrap_or(std::cmp::Ordering::Equal)
+            let da = (a.position - camera).length_squared();
+            let db = (b.position - camera).length_squared();
+            db.partial_cmp(&da).unwrap_or(std::cmp::Ordering::Equal)
         });
         for puff in puffs {
-            let life = puff.life.max(0.001);
-            let u = (puff.age / life).clamp(0.0, 1.0);
-            let scale = 0.16 + puff.vigor * 0.06 + u * (0.22 + puff.vigor * 0.14);
-            // The shader feathers the edge, so the core is a little denser.
-            let alpha = (1.0 - u).powf(1.15) * (0.82 + puff.vigor * 0.3);
-            if alpha < 0.04 {
+            let (scale, mut alpha) = puff_appearance(puff.age, puff.life, puff.vigor);
+            alpha *= smoke_clearance(puff.position, scale);
+            if alpha < 0.03 {
                 continue;
             }
             let wobble = (puff.position.x * 1.7 + puff.position.z * 0.9).sin();
@@ -429,9 +433,9 @@ impl App {
             let model = Mat4::from_translation(puff.position)
                 * Mat4::from_rotation_y(spin)
                 * Mat4::from_scale(Vec3::new(
-                    scale * (1.18 + wobble * 0.1),
-                    scale * (0.74 + wobble.abs() * 0.12),
-                    scale * (1.02 - wobble * 0.08),
+                    scale * (1.08 + wobble * 0.06),
+                    scale * (0.92 + wobble.abs() * 0.05),
+                    scale * (1.0 - wobble * 0.05),
                 ));
             self.renderer
                 .draw_transparent(&self.puff, &model, &uniforms.view_proj, alpha);
@@ -497,14 +501,38 @@ fn light_matrix(light_dir: Vec3) -> Mat4 {
     projection * view
 }
 
-fn cloud_model(index: i32, elapsed: f32) -> Mat4 {
-    let span = 220.0;
-    let speed = 1.5 + (index % 3) as f32 * 0.45;
-    let x = (index as f32 * 47.0 + elapsed * speed).rem_euclid(span) - span * 0.5;
+fn cloud_model(index: i32, unix_seconds: f64) -> Mat4 {
+    let span = 220.0_f64;
+    let speed = 1.5 + (index % 3) as f64 * 0.45;
+    // Reduce in f64 by this cloud's own lap before narrowing to f32.
+    let period = span / speed;
+    let phase = unix_seconds.rem_euclid(period);
+    let along = phase * speed;
+    let stagger = (index as f64 * 47.0).rem_euclid(span);
+    let x = ((stagger + along).rem_euclid(span) - span * 0.5) as f32;
     let y = 28.0 + (index % 4) as f32 * 3.2;
     let z = -55.0 + index as f32 * 16.0;
     let scale = 3.2 + (index % 3) as f32 * 1.1;
     Mat4::from_translation(Vec3::new(x, y, z)) * Mat4::from_scale(Vec3::splat(scale))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cloud_model;
+    use glam::Vec3;
+
+    #[test]
+    fn clouds_keep_moving_through_the_cycle_boundary() {
+        let early = cloud_model(1, 1_700_000_000.0);
+        let later = cloud_model(1, 1_700_000_000.0 + 360.0);
+        let dx = (early.transform_point3(Vec3::ZERO) - later.transform_point3(Vec3::ZERO))
+            .x
+            .abs();
+        assert!(
+            dx > 1.0,
+            "a cloud should not repeat just because the train cycle folded, dx {dx}"
+        );
+    }
 }
 
 fn framebuffer_size(canvas: &HtmlCanvasElement) -> (i32, i32) {
@@ -774,8 +802,12 @@ struct PageQuery {
     distance: Option<f32>,
 }
 
+fn wall_clock_unix() -> f64 {
+    js_sys::Date::now() / 1000.0
+}
+
 fn wall_clock_time() -> f32 {
-    cycle_offset(js_sys::Date::now() / 1000.0)
+    cycle_offset(wall_clock_unix())
 }
 
 fn page_query() -> PageQuery {
