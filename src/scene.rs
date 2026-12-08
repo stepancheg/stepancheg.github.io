@@ -22,13 +22,15 @@ pub const WAGON_HALF: f32 = WAGON_WIDTH * 0.5;
 pub const BUFFER_HALF: f32 = 0.6 * GAUGE;
 /// Pre-widening platform height.
 pub const PLATFORM_TOP: f32 = 0.62;
-/// Coping stays where it was before the widening, 1.45 out from each road.
+/// Coping clearance to a 1.25 coach, the same gap as before the tracks moved in.
 const PLATFORM_EDGE: f32 = 1.45;
 pub const PLATFORM_DEPTH: f32 = 5.1;
 /// Footbridge deck, the height from before the widening.
 const DECK_Y: f32 = 4.72;
-/// The two roads, back at their old spacing.
-pub const TRACK_Z: [f32; 2] = [3.35, -3.35];
+/// Centres 1.8 apart. The six-foot is 1.12, about 1.65 times the gauge,
+/// and two 1.25 bodies pass with about 0.55 between them.
+pub const TRACK_SPACING: f32 = 1.8;
+pub const TRACK_Z: [f32; 2] = [TRACK_SPACING * 0.5, -TRACK_SPACING * 0.5];
 
 fn platform_inner_edge(track_z: f32) -> f32 {
     track_z + track_z.signum() * PLATFORM_EDGE
@@ -1004,8 +1006,7 @@ fn add_footbridge(
             }
         }
     }
-    // The six-foot between the roads is only wide enough for the two bodies,
-    // so the span has no pier in the middle.
+    // The six-foot is about half a coach wide, so the span has no pier there.
 
     // Stringers rest on a stool at the foot and a pier halfway up the flight.
     let stringer = (half_w * 2.0 - 0.2) * 0.5 - 0.04;
@@ -3537,7 +3538,7 @@ mod tests {
             terrain_height(70.0, -28.0).abs() > 0.02,
             "the field outside the town should still roll"
         );
-        assert!(!in_town(0.0, -3.35), "the roads must not cover the tracks");
+        assert!(!in_town(0.0, TRACK_Z[1]), "the roads must not cover the tracks");
         assert!(in_town(0.0, -24.0));
     }
 
@@ -3639,7 +3640,10 @@ mod tests {
                 .filter(|signal| (signal.x - end_x).abs() < 0.05)
                 .collect();
             assert_eq!(pair.len(), 2, "one post per road at x={end_x}");
-            assert!((pair[0].track_z - pair[1].track_z).abs() > 2.0);
+            assert!(
+                (pair[0].track_z - pair[1].track_z).abs() > TRACK_SPACING - 0.05,
+                "the paired posts should sit on the two roads"
+            );
             assert!(pair[0].face_x * pair[1].face_x < 0.0);
             for signal in &pair {
                 let left = -signal.face_x * signal.track_z.signum();
@@ -3850,7 +3854,18 @@ mod tests {
         let edge = platform_inner_edge(TRACK_Z[0]);
         let gap = (edge - TRACK_Z[0]).abs() - COACH_HALF;
         assert!(gap > 0.4, "platform should still clear the body, gap {gap}");
-        assert!((TRACK_Z[0] - 3.35).abs() < 0.01);
+        let spacing = TRACK_Z[0] - TRACK_Z[1];
+        assert!((spacing - 1.8).abs() < 0.02, "track centres {spacing}");
+        let six_foot = spacing - GAUGE;
+        assert!(
+            (six_foot - 1.12).abs() < 0.05,
+            "six-foot should be about 1.1, got {six_foot}"
+        );
+        let between = spacing - COACH_WIDTH;
+        assert!(
+            between > 0.45 && between < 0.7,
+            "passing coaches should have about half a unit between them, got {between}"
+        );
     }
 
     #[test]
