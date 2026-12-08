@@ -103,7 +103,7 @@ vec3 sky_srgb(float up) {
 bool coach_window(vec2 p) {
     for (int i = 0; i < 3; i++) {
         float cx = -3.55 - float(i) * 3.25;
-        if (abs(p.y - 2.15) < 0.34) {
+        if (abs(p.y - 1.12) < 0.16) {
             if (abs(p.x - (cx - 0.65)) < 0.22 || abs(p.x - (cx + 0.55)) < 0.22) {
                 return true;
             }
@@ -112,18 +112,18 @@ bool coach_window(vec2 p) {
     return false;
 }
 
-// Cab openings, in the locomotive's local frame. Side panes sit at |z| = 1.004,
-// the front spectacles at x = -0.353 and the rear pane at x = -1.547.
+// Cab openings. Side panes sit at |z| = 0.597, spectacles at x = -0.353,
+// the rear pane at x = -1.547.
 bool cab_side_window(vec2 p) {
-    return abs(p.x + 0.95) < 0.26 && abs(p.y - 2.10) < 0.22;
+    return abs(p.x + 0.95) < 0.26 && abs(p.y - 1.22) < 0.18;
 }
 
 bool cab_front_window(vec2 yz) {
-    return abs(yz.x - 2.12) < 0.16 && (abs(yz.y - 0.34) < 0.13 || abs(yz.y + 0.34) < 0.13);
+    return abs(yz.x - 1.22) < 0.16 && (abs(yz.y - 0.22) < 0.11 || abs(yz.y + 0.22) < 0.11);
 }
 
 bool cab_rear_window(vec2 yz) {
-    return abs(yz.x - 2.06) < 0.20 && abs(yz.y) < 0.28;
+    return abs(yz.x - 1.18) < 0.16 && abs(yz.y) < 0.22;
 }
 
 vec3 glass_color(vec3 n, vec3 world) {
@@ -149,7 +149,7 @@ vec3 glass_color(vec3 n, vec3 world) {
     if (abs(n_local.z) >= abs(n_local.x) && abs(local_dir.z) > 1e-4) {
         float side = local.z >= 0.0 ? 1.0 : -1.0;
         bool cab = cab_side_window(local.xy);
-        float z_far = -side * (cab ? 1.004 : 1.047);
+        float z_far = -side * (cab ? 0.597 : 0.597);
         float travel = (z_far - local.z) / local_dir.z;
         if (travel > 0.0) {
             vec2 exit_p = local.xy + local_dir.xy * travel;

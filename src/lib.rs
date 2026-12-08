@@ -205,7 +205,7 @@ fn boot() -> Result<(), JsValue> {
 
 fn upload_train(renderer: &Renderer, asset: &TrainAsset) -> Result<Train, JsValue> {
     assert!(
-        (asset.chimney.x - 1.15).abs() < 1e-3 && (asset.chimney.y - 2.55).abs() < 1e-3,
+        (asset.chimney.x - 1.15).abs() < 1e-3 && (asset.chimney.y - 1.72).abs() < 1e-3,
         "locomotive chimney should stay on the smokebox"
     );
     if let Some(last) = asset.wagons.last() {

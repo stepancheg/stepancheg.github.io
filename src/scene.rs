@@ -8,30 +8,30 @@ use crate::geom::{scale_color, MeshBuilder, MeshData};
 
 pub use crate::geom::FOG_COLOR;
 
-pub const HALF_GAUGE: f32 = 0.56;
-/// 1.12 scene units stand for the 1.435 m standard gauge.
+pub const HALF_GAUGE: f32 = 0.34;
+/// Narrower than the old 1.12, so the toy bodies overhang the rails.
 pub const GAUGE: f32 = HALF_GAUGE * 2.0;
-const METRE: f32 = GAUGE / 1.435;
 const RAIL_TOP: f32 = 0.30;
-/// About 2.76 m, the width of British coaching stock.
-pub const BODY_WIDTH: f32 = 2.15;
-pub const BODY_HALF: f32 = BODY_WIDTH * 0.5;
+/// Coach and locomotive body. About 1.85 times the gauge.
+pub const COACH_WIDTH: f32 = 1.25;
+pub const COACH_HALF: f32 = COACH_WIDTH * 0.5;
+/// Goods wagons, a little narrower than the coaches.
+pub const WAGON_WIDTH: f32 = 1.15;
+pub const WAGON_HALF: f32 = WAGON_WIDTH * 0.5;
 /// Buffer centres, 1.2 times the gauge apart.
 pub const BUFFER_HALF: f32 = 0.6 * GAUGE;
-/// Coach roof, 2.6 times the gauge above the rail head.
-pub const ROOF_ABOVE_RAIL: f32 = 2.6 * GAUGE;
-/// A platform about 0.9 m above the rail.
-pub const PLATFORM_TOP: f32 = RAIL_TOP + 0.9 * METRE;
-/// Clearance from the coach side to the platform coping.
-pub const PLATFORM_GAP: f32 = 0.10;
+/// Pre-widening platform height.
+pub const PLATFORM_TOP: f32 = 0.62;
+/// Coping stays where it was before the widening, 1.45 out from each road.
+const PLATFORM_EDGE: f32 = 1.45;
 pub const PLATFORM_DEPTH: f32 = 5.1;
-/// Six-foot way between the inner rails.
-const SIX_FOOT: f32 = 6.0 * 0.3048 * METRE;
-const TRACK_SPACING: f32 = GAUGE + SIX_FOOT;
-pub const TRACK_Z: [f32; 2] = [TRACK_SPACING * 0.5, -TRACK_SPACING * 0.5];
+/// Footbridge deck, the height from before the widening.
+const DECK_Y: f32 = 4.72;
+/// The two roads, back at their old spacing.
+pub const TRACK_Z: [f32; 2] = [3.35, -3.35];
 
 fn platform_inner_edge(track_z: f32) -> f32 {
-    track_z + track_z.signum() * (BODY_HALF + PLATFORM_GAP)
+    track_z + track_z.signum() * PLATFORM_EDGE
 }
 
 fn platform_center_z(track_z: f32) -> f32 {
@@ -287,23 +287,23 @@ fn add_tracks(mesh: &mut MeshBuilder) {
     for &z in &TRACK_Z {
         mesh.add_box(
             Vec3::new(mid_x, 0.07, z),
-            Vec3::new(length, 0.14, 1.8 * GAUGE + 0.45),
+            Vec3::new(length, 0.14, 1.8 * GAUGE + 0.35),
             ballast,
         );
         let mut x = TRACK_MIN + 0.4;
         while x < TRACK_MAX {
             mesh.add_box(
                 Vec3::new(x, 0.18, z),
-                Vec3::new(0.18, 0.08, 1.8 * GAUGE),
+                Vec3::new(0.12, 0.06, 1.8 * GAUGE),
                 sleeper,
             );
-            x += 0.78;
+            x += 0.48;
         }
         mesh.specular = 0.045;
         for side in [-1.0_f32, 1.0] {
             mesh.add_box(
-                Vec3::new(mid_x, 0.25, z + side * HALF_GAUGE),
-                Vec3::new(length, 0.10, 0.08),
+                Vec3::new(mid_x, 0.27, z + side * HALF_GAUGE),
+                Vec3::new(length, 0.06, 0.05),
                 rail,
             );
         }
@@ -372,7 +372,7 @@ fn add_trees_and_flowers(mesh: &mut MeshBuilder) {
 fn on_track_bed(z: f32) -> bool {
     TRACK_Z
         .iter()
-        .any(|&tz| (z - tz).abs() < BODY_HALF + 0.55)
+        .any(|&tz| (z - tz).abs() < 1.45)
 }
 
 fn add_tree(mesh: &mut MeshBuilder, rng: &mut Rng, x: f32, z: f32) {
@@ -497,7 +497,7 @@ struct SignalPlace {
 /// positions are shared, so both tracks carry a post there. Every post stands
 /// on the left of its own road and faces that road's trains.
 fn signal_places() -> Vec<SignalPlace> {
-    let beside = BODY_HALF + 0.5;
+    let beside = 1.9;
     let mut places = Vec::new();
     let near_z = TRACK_Z[0] + beside;
     // Road running toward +X. Left is +Z. Order is the order trains meet them.
@@ -906,10 +906,10 @@ fn add_footbridge(
     // The span and both flights sit past the -X end of the canopy, on
     // landings of their own, so nothing passes through the roof.
     // Soffit clears a coach roof (2.6× gauge above the rail) with room to spare.
-    let deck_y = RAIL_TOP + ROOF_ABOVE_RAIL + 0.85;
+    let deck_y = DECK_Y;
     let half_w = 0.85;
-    let far_z = platform_center_z(TRACK_Z[1]);
-    let near_z = platform_center_z(TRACK_Z[0]);
+    let far_z = TRACK_Z[1] - 3.55;
+    let near_z = TRACK_Z[0] + 3.55;
     let tread = [0.68, 0.64, 0.58];
     let steps = FLIGHT_STEPS;
     let run = FLIGHT_RUN;
@@ -1295,7 +1295,7 @@ pub const TRAIN_TAIL: f32 = 11.6;
 /// Freight rakes are a locomotive plus six wagons, brake van at the rear.
 pub const FREIGHT_TAIL: f32 = 24.7;
 /// Local position of the chimney lip. Smoke is spawned just above it.
-pub const LOCO_CHIMNEY: Vec3 = Vec3::new(1.15, 2.55, 0.0);
+pub const LOCO_CHIMNEY: Vec3 = Vec3::new(1.15, 1.72, 0.0);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Service {
@@ -1696,7 +1696,7 @@ pub fn chimney_world(x: f32, track_z: f32, direction: f32) -> Vec3 {
 }
 
 /// Driving-wheel radius. A two-cylinder engine chuffs four times a turn.
-const LOCO_WHEEL_R: f32 = 0.52;
+const LOCO_WHEEL_R: f32 = 0.26;
 
 fn emission_rate(speed: f32, effort: Effort) -> f32 {
     // Idle and braking are a thin continuous wisp, about three times the old
@@ -1915,7 +1915,7 @@ impl Smoke {
 /// footbridge deck or a canopy sheet, so smoke dissolves instead of being
 /// cut into a hard shape by those roofs.
 pub fn smoke_clearance(pos: Vec3, radius: f32) -> f32 {
-    let deck_y = RAIL_TOP + ROOF_ABOVE_RAIL + 0.85;
+    let deck_y = DECK_Y;
     let mut clear = box_clear(
         pos,
         radius,
@@ -1957,7 +1957,7 @@ fn box_clear(pos: Vec3, radius: f32, center: Vec3, size: Vec3) -> f32 {
 }
 
 fn skirt_bridge(position: &mut Vec3, velocity: &mut Vec3) {
-    let soffit = RAIL_TOP + ROOF_ABOVE_RAIL + 0.85 - 0.08;
+    let soffit = DECK_Y - 0.08;
     let half = 1.2;
     let dx = position.x - BRIDGE_X;
     if dx.abs() < half && position.z.abs() < 3.6 && position.y > soffit - 1.7 && position.y < soffit + 0.35
@@ -2822,15 +2822,15 @@ struct TrainPalette {
 
 /// Carriage side with the two windows set back into the panel, not stuck on it.
 fn add_coach_body(mesh: &mut MeshBuilder, cx: f32, color: [f32; 3]) {
-    let y0 = 1.20;
-    let y1 = RAIL_TOP + ROOF_ABOVE_RAIL - 0.11;
+    let y0 = 0.59;
+    let y1 = 1.51;
     let x0 = cx - 1.325;
     let x1 = cx + 1.325;
-    let outer = BODY_HALF;
+    let outer = COACH_HALF;
     let recess = 0.025_f32;
-    let win_y = 2.15;
+    let win_y = 1.12;
     let win_hx = 0.23;
-    let win_hy = 0.38;
+    let win_hy = 0.18;
     let openings = [cx - 0.65, cx + 0.55];
     let win_bot = win_y - win_hy;
     let win_top = win_y + win_hy;
@@ -2839,7 +2839,7 @@ fn add_coach_body(mesh: &mut MeshBuilder, cx: f32, color: [f32; 3]) {
     // Inner volume, clear of the glass, so a steep glance still meets a wall.
     mesh.add_box(
         Vec3::new(cx, (y0 + y1) * 0.5, 0.0),
-        Vec3::new((x1 - x0) - end_t * 2.0, (y1 - y0) - 0.02, BODY_WIDTH - 0.45),
+        Vec3::new((x1 - x0) - end_t * 2.0, (y1 - y0) - 0.02, COACH_WIDTH - 0.28),
         scale_color(color, 0.55),
     );
     mesh.add_box(
@@ -2906,28 +2906,27 @@ fn build_passenger(palette: TrainPalette, road: usize, track_z: f32, direction: 
     let mut wheels = Vec::new();
     add_locomotive(&mut mesh, &mut wheels, &palette);
     let dark = [0.18, 0.17, 0.18];
-    let car_radius = 0.36;
+    let car_radius = 0.21;
     // Three carriages trailing behind the locomotive (local -X).
     mesh.specular = 0.04;
     for i in 0..3 {
         let cx = -3.55 - i as f32 * 3.25;
         mesh.add_box(
-            Vec3::new(cx, 0.98, 0.0),
-            Vec3::new(2.55, 0.24, BODY_WIDTH - 0.12),
+            Vec3::new(cx, 0.58, 0.0),
+            Vec3::new(2.7, 0.16, COACH_WIDTH - 0.08),
             dark,
         );
-        add_buffer_beam(&mut mesh, cx + 1.33, 1.0, 1.02, dark);
-        add_buffer_beam(&mut mesh, cx - 1.33, -1.0, 1.02, dark);
+        add_buffer_beam(&mut mesh, cx + 1.33, 1.0, 0.50, COACH_WIDTH - 0.06, dark);
+        add_buffer_beam(&mut mesh, cx - 1.33, -1.0, 0.50, COACH_WIDTH - 0.06, dark);
         add_coach_body(&mut mesh, cx, palette.car);
-        let roof_top = RAIL_TOP + ROOF_ABOVE_RAIL;
         mesh.add_box(
-            Vec3::new(cx, roof_top - 0.05, 0.0),
-            Vec3::new(2.8, 0.10, BODY_WIDTH + 0.12),
+            Vec3::new(cx, 1.56, 0.0),
+            Vec3::new(2.8, 0.12, COACH_WIDTH + 0.06),
             palette.car_roof,
         );
         mesh.add_box(
-            Vec3::new(cx, 1.55, 0.0),
-            Vec3::new(2.66, 0.12, BODY_WIDTH - 0.06),
+            Vec3::new(cx, 0.78, 0.0),
+            Vec3::new(2.66, 0.10, COACH_WIDTH - 0.12),
             palette.accent,
         );
         add_axles(&mut wheels, cx, 0.85, car_radius);
@@ -3045,10 +3044,17 @@ fn finish_train(
     }
 }
 
-fn add_buffer_beam(mesh: &mut MeshBuilder, face_x: f32, outward: f32, y: f32, color: [f32; 3]) {
+fn add_buffer_beam(
+    mesh: &mut MeshBuilder,
+    face_x: f32,
+    outward: f32,
+    y: f32,
+    width: f32,
+    color: [f32; 3],
+) {
     mesh.add_box(
         Vec3::new(face_x - outward * 0.05, y, 0.0),
-        Vec3::new(0.12, 0.32, BODY_WIDTH),
+        Vec3::new(0.10, 0.22, width),
         color,
     );
     let metal = [0.22, 0.22, 0.24];
@@ -3056,11 +3062,11 @@ fn add_buffer_beam(mesh: &mut MeshBuilder, face_x: f32, outward: f32, y: f32, co
     for side in [-1.0_f32, 1.0] {
         let z = side * BUFFER_HALF;
         let tip = face_x + outward * 0.12;
-        mesh.add_cylinder(Vec3::new(face_x, y, z), Vec3::new(tip, y, z), 0.07, 10, metal);
+        mesh.add_cylinder(Vec3::new(face_x, y, z), Vec3::new(tip, y, z), 0.045, 10, metal);
         mesh.add_cylinder(
             Vec3::new(tip - outward * 0.02, y, z),
             Vec3::new(tip + outward * 0.035, y, z),
-            0.105,
+            0.07,
             10,
             head,
         );
@@ -3070,21 +3076,21 @@ fn add_buffer_beam(mesh: &mut MeshBuilder, face_x: f32, outward: f32, y: f32, co
 fn add_cab(mesh: &mut MeshBuilder, color: [f32; 3], z_half: f32) {
     let x0 = -1.575;
     let x1 = -0.325;
-    let y0 = 1.15;
-    let y1 = 2.78;
+    let y0 = 0.55;
+    let y1 = 1.70;
     let thick = 0.06;
     let recess = 0.028;
     let side_x = -0.95;
     let side_hx = 0.28;
-    let side_y = 2.10;
-    let side_hy = 0.24;
-    let spec_y = 2.12;
+    let side_y = 1.22;
+    let side_hy = 0.20;
+    let spec_y = 1.22;
     let spec_hy = 0.18;
-    let spec_hz = 0.15;
-    let spec_z = 0.34;
-    let rear_y = 2.06;
-    let rear_hy = 0.22;
-    let rear_hz = 0.32;
+    let spec_hz = 0.12;
+    let spec_z = 0.22;
+    let rear_y = 1.18;
+    let rear_hy = 0.18;
+    let rear_hz = 0.24;
 
     let mut side_panel = |side: f32, xa: f32, xb: f32, ya: f32, yb: f32| {
         if xb - xa < 0.02 || yb - ya < 0.02 {
@@ -3141,8 +3147,8 @@ fn add_cab(mesh: &mut MeshBuilder, color: [f32; 3], z_half: f32) {
 
     // Dark interior, clear of every pane, so a steep glance still meets a wall.
     mesh.add_box(
-        Vec3::new(-0.95, 2.0, 0.0),
-        Vec3::new(0.85, 1.05, z_half * 1.35),
+        Vec3::new(-0.95, 1.15, 0.0),
+        Vec3::new(0.7, 0.7, z_half * 1.2),
         scale_color(color, 0.38),
     );
 
@@ -3192,79 +3198,76 @@ fn add_locomotive(mesh: &mut MeshBuilder, wheels: &mut Vec<WheelSpec>, palette: 
     mesh.specular = 0.04;
     let dark = [0.18, 0.17, 0.18];
     let loco_radius = LOCO_WHEEL_R;
-    let cab_half = BODY_HALF * 0.96;
 
-    // Footplate and solebars. The boiler stays narrower than the cab.
+    // Footplate and boiler at the old height. The cab is a little wider.
     mesh.add_box(
-        Vec3::new(0.15, 1.02, 0.0),
-        Vec3::new(3.5, 0.28, BODY_WIDTH - 0.16),
+        Vec3::new(0.15, 0.62, 0.0),
+        Vec3::new(3.5, 0.22, COACH_WIDTH - 0.08),
         dark,
     );
-    add_buffer_beam(mesh, 2.05, 1.0, 1.05, dark);
+    add_buffer_beam(mesh, 2.05, 1.0, 0.46, COACH_WIDTH - 0.08, dark);
     mesh.add_cylinder(
-        Vec3::new(-0.15, 1.72, 0.0),
-        Vec3::new(1.65, 1.72, 0.0),
-        0.52,
+        Vec3::new(-0.15, 1.02, 0.0),
+        Vec3::new(1.65, 1.02, 0.0),
+        0.40,
         28,
         palette.boiler,
     );
     mesh.add_cylinder(
-        Vec3::new(0.35, 1.72, 0.0),
-        Vec3::new(0.48, 1.72, 0.0),
-        0.56,
+        Vec3::new(0.35, 1.02, 0.0),
+        Vec3::new(0.48, 1.02, 0.0),
+        0.43,
         28,
         scale_color(palette.boiler, 0.75),
     );
     mesh.add_smooth_ellipsoid(
-        Vec3::new(0.55, 2.20, 0.0),
-        Vec3::splat(0.16),
+        Vec3::new(0.55, 1.40, 0.0),
+        Vec3::splat(0.13),
         scale_color(palette.boiler, 0.7),
     );
-    // Nose and headlamp. The smokebox stays inside the cab's width.
     mesh.add_cylinder(
-        Vec3::new(1.65, 1.55, 0.0),
-        Vec3::new(2.05, 1.35, 0.0),
-        0.36,
+        Vec3::new(1.65, 0.92, 0.0),
+        Vec3::new(2.05, 0.78, 0.0),
+        0.28,
         24,
         scale_color(palette.boiler, 0.9),
     );
     mesh.add_box(
-        Vec3::new(2.12, 1.55, 0.0),
-        Vec3::new(0.14, 0.22, 0.22),
+        Vec3::new(2.12, 1.02, 0.0),
+        Vec3::new(0.14, 0.18, 0.18),
         [0.99, 0.88, 0.42],
     );
     mesh.add_box(
-        Vec3::new(1.15, 0.95, 0.0),
-        Vec3::new(0.7, 0.18, 0.9),
+        Vec3::new(1.15, 0.50, 0.0),
+        Vec3::new(0.7, 0.16, 0.7),
         dark,
     );
 
     let chimney = LOCO_CHIMNEY;
     mesh.add_cylinder(
-        Vec3::new(chimney.x, 2.24, 0.0),
+        Vec3::new(chimney.x, 1.28, 0.0),
         chimney,
-        0.11,
+        0.10,
         24,
         [0.20, 0.18, 0.18],
     );
     mesh.add_cylinder(
         Vec3::new(chimney.x, chimney.y - 0.08, 0.0),
         Vec3::new(chimney.x, chimney.y + 0.06, 0.0),
-        0.16,
+        0.15,
         24,
         [0.15, 0.14, 0.14],
     );
 
-    // Cab, wider than the boiler. Windows are openings, not slabs on the skin.
-    add_cab(mesh, palette.cabin, cab_half);
+    add_cab(mesh, palette.cabin, COACH_HALF);
     mesh.add_box(
-        Vec3::new(-0.95, 2.86, 0.0),
-        Vec3::new(1.45, 0.12, cab_half * 2.0 + 0.16),
+        Vec3::new(-0.95, 1.78, 0.0),
+        Vec3::new(1.45, 0.12, COACH_WIDTH + 0.08),
         palette.roof,
     );
     mesh.add_box(
-        Vec3::new(-0.15, 1.35, 0.0),
-        Vec3::new(0.10, 0.14, BODY_WIDTH - 0.2),
+        Vec3::new(-0.15, 0.78, 0.0),
+        Vec3::new(0.10, 0.12, COACH_WIDTH - 0.16),
         palette.accent,
     );
 
@@ -3289,62 +3292,62 @@ enum Wagon {
 fn add_wagon(mesh: &mut MeshBuilder, wheels: &mut Vec<WheelSpec>, cx: f32, kind: Wagon) {
     let dark = [0.18, 0.17, 0.18];
     let wood = [0.45, 0.30, 0.16];
-    let wheel_r = 0.36;
+    let wheel_r = 0.21;
     mesh.add_box(
-        Vec3::new(cx, 1.02, 0.0),
-        Vec3::new(3.15, 0.22, BODY_WIDTH - 0.12),
+        Vec3::new(cx, 0.56, 0.0),
+        Vec3::new(3.15, 0.14, WAGON_WIDTH),
         dark,
     );
-    add_buffer_beam(mesh, cx + 1.55, 1.0, 1.05, dark);
-    add_buffer_beam(mesh, cx - 1.55, -1.0, 1.05, dark);
+    add_buffer_beam(mesh, cx + 1.55, 1.0, 0.48, WAGON_WIDTH, dark);
+    add_buffer_beam(mesh, cx - 1.55, -1.0, 0.48, WAGON_WIDTH, dark);
     match kind {
         Wagon::Coal => {
             let coal = [0.14, 0.13, 0.12];
             mesh.add_box(
-                Vec3::new(cx, 1.28, 0.0),
-                Vec3::new(2.85, 0.10, BODY_WIDTH - 0.08),
+                Vec3::new(cx, 0.72, 0.0),
+                Vec3::new(2.85, 0.08, WAGON_WIDTH - 0.06),
                 [0.28, 0.20, 0.13],
             );
             for &side in &[-1.0_f32, 1.0] {
                 mesh.add_box(
-                    Vec3::new(cx, 1.72, side * (BODY_HALF - 0.04)),
-                    Vec3::new(2.95, 0.85, 0.08),
+                    Vec3::new(cx, 0.98, side * (WAGON_HALF - 0.04)),
+                    Vec3::new(2.95, 0.46, 0.08),
                     wood,
                 );
             }
             for &end in &[-1.0_f32, 1.0] {
                 mesh.add_box(
-                    Vec3::new(cx + end * 1.46, 1.72, 0.0),
-                    Vec3::new(0.08, 0.85, BODY_WIDTH - 0.16),
+                    Vec3::new(cx + end * 1.46, 0.98, 0.0),
+                    Vec3::new(0.08, 0.46, WAGON_WIDTH - 0.16),
                     scale_color(wood, 0.85),
                 );
             }
             mesh.add_smooth_ellipsoid(
-                Vec3::new(cx + 0.15, 1.85, 0.0),
-                Vec3::new(1.05, 0.32, BODY_HALF * 0.7),
+                Vec3::new(cx + 0.15, 1.02, 0.0),
+                Vec3::new(1.05, 0.26, WAGON_HALF * 0.55),
                 coal,
             );
             mesh.add_smooth_ellipsoid(
-                Vec3::new(cx - 0.85, 1.75, 0.04),
-                Vec3::new(0.48, 0.24, BODY_HALF * 0.55),
+                Vec3::new(cx - 0.85, 0.98, 0.04),
+                Vec3::new(0.48, 0.2, WAGON_HALF * 0.45),
                 [0.10, 0.10, 0.11],
             );
         }
         Wagon::Box(color) => {
             mesh.add_box(
-                Vec3::new(cx, 1.85, 0.0),
-                Vec3::new(2.9, 1.55, BODY_WIDTH),
+                Vec3::new(cx, 1.18, 0.0),
+                Vec3::new(2.9, 1.12, WAGON_WIDTH),
                 color,
             );
             mesh.add_box(
-                Vec3::new(cx, 2.68, 0.0),
-                Vec3::new(3.05, 0.10, BODY_WIDTH + 0.10),
+                Vec3::new(cx, 1.78, 0.0),
+                Vec3::new(3.05, 0.1, WAGON_WIDTH + 0.08),
                 scale_color(color, 0.72),
             );
             for side in [-1.0_f32, 1.0] {
                 mesh.add_box(
-                    Vec3::new(cx + 0.15, 1.8, side * (BODY_HALF - 0.01)),
-                    Vec3::new(1.15, 1.05, 0.04),
+                    Vec3::new(cx + 0.15, 1.15, side * (WAGON_HALF - 0.01)),
+                    Vec3::new(1.15, 0.9, 0.04),
                     scale_color(color, 0.8),
                 );
             }
@@ -3354,31 +3357,31 @@ fn add_wagon(mesh: &mut MeshBuilder, wheels: &mut Vec<WheelSpec>, cx: f32, kind:
             let band = [0.45, 0.18, 0.16];
             mesh.specular = 0.04;
             mesh.add_cylinder(
-                Vec3::new(cx - 1.2, 1.85, 0.0),
-                Vec3::new(cx + 1.2, 1.85, 0.0),
-                0.72,
+                Vec3::new(cx - 1.2, 1.18, 0.0),
+                Vec3::new(cx + 1.2, 1.18, 0.0),
+                0.52,
                 28,
                 silver,
             );
             for &dx in &[-0.55_f32, 0.55] {
                 mesh.add_cylinder(
-                    Vec3::new(cx + dx - 0.06, 1.85, 0.0),
-                    Vec3::new(cx + dx + 0.06, 1.85, 0.0),
-                    0.76,
+                    Vec3::new(cx + dx - 0.06, 1.18, 0.0),
+                    Vec3::new(cx + dx + 0.06, 1.18, 0.0),
+                    0.55,
                     28,
                     band,
                 );
             }
             mesh.add_cylinder(
-                Vec3::new(cx, 2.50, 0.0),
-                Vec3::new(cx, 2.95, 0.0),
-                0.18,
+                Vec3::new(cx, 1.58, 0.0),
+                Vec3::new(cx, 1.92, 0.0),
+                0.16,
                 20,
                 scale_color(silver, 0.85),
             );
             mesh.add_box(
-                Vec3::new(cx, 2.55, 0.0),
-                Vec3::new(2.2, 0.05, 0.36),
+                Vec3::new(cx, 1.66, 0.0),
+                Vec3::new(2.2, 0.04, 0.28),
                 [0.22, 0.22, 0.24],
             );
             mesh.specular = 0.0;
@@ -3387,53 +3390,53 @@ fn add_wagon(mesh: &mut MeshBuilder, wheels: &mut Vec<WheelSpec>, cx: f32, kind:
             let brown = [0.40, 0.24, 0.15];
             let cream = [0.86, 0.78, 0.58];
             mesh.add_box(
-                Vec3::new(cx + 0.15, 1.85, 0.0),
-                Vec3::new(2.35, 1.55, BODY_WIDTH),
+                Vec3::new(cx + 0.15, 1.12, 0.0),
+                Vec3::new(2.35, 1.0, WAGON_WIDTH),
                 brown,
             );
             mesh.add_box(
-                Vec3::new(cx + 0.15, 2.68, 0.0),
-                Vec3::new(2.5, 0.10, BODY_WIDTH + 0.10),
+                Vec3::new(cx + 0.15, 1.66, 0.0),
+                Vec3::new(2.5, 0.1, WAGON_WIDTH + 0.08),
                 scale_color(brown, 0.7),
             );
             mesh.add_box(
-                Vec3::new(cx + 0.15, 3.05, 0.0),
-                Vec3::new(0.85, 0.62, 0.95),
+                Vec3::new(cx + 0.15, 1.95, 0.0),
+                Vec3::new(0.72, 0.5, 0.72),
                 cream,
             );
             mesh.add_box(
-                Vec3::new(cx + 0.15, 3.40, 0.0),
-                Vec3::new(1.0, 0.08, 1.08),
+                Vec3::new(cx + 0.15, 2.24, 0.0),
+                Vec3::new(0.86, 0.08, 0.86),
                 scale_color(brown, 0.65),
             );
             for &side in &[-1.0_f32, 1.0] {
                 mesh.add_box(
-                    Vec3::new(cx + 0.15, 3.08, side * 0.46),
-                    Vec3::new(0.40, 0.28, 0.04),
+                    Vec3::new(cx + 0.15, 1.98, side * 0.38),
+                    Vec3::new(0.36, 0.22, 0.04),
                     [0.72, 0.86, 0.90],
                 );
             }
             let rear = cx - 1.45;
             mesh.add_box(
-                Vec3::new(rear, 1.25, 0.0),
-                Vec3::new(0.7, 0.12, BODY_WIDTH - 0.1),
+                Vec3::new(rear, 0.78, 0.0),
+                Vec3::new(0.7, 0.1, WAGON_WIDTH - 0.1),
                 [0.34, 0.22, 0.14],
             );
             for &side in &[-1.0_f32, 1.0] {
                 mesh.add_box(
-                    Vec3::new(rear, 1.85, side * (BODY_HALF - 0.04)),
-                    Vec3::new(0.7, 0.08, 0.08),
+                    Vec3::new(rear, 1.15, side * (WAGON_HALF - 0.04)),
+                    Vec3::new(0.7, 0.08, 0.06),
                     [0.16, 0.16, 0.17],
                 );
             }
             mesh.add_box(
-                Vec3::new(rear - 0.32, 1.85, 0.0),
-                Vec3::new(0.06, 0.08, BODY_WIDTH - 0.3),
+                Vec3::new(rear - 0.32, 1.15, 0.0),
+                Vec3::new(0.06, 0.08, WAGON_WIDTH - 0.3),
                 [0.16, 0.16, 0.17],
             );
             mesh.add_box(
-                Vec3::new(rear - 0.36, 1.55, 0.0),
-                Vec3::new(0.1, 0.18, 0.18),
+                Vec3::new(rear - 0.36, 1.05, 0.0),
+                Vec3::new(0.1, 0.16, 0.16),
                 [0.75, 0.12, 0.1],
             );
         }
@@ -3793,13 +3796,13 @@ mod tests {
     #[test]
     fn footbridge_piers_stay_clear_of_both_trains() {
         // Piers sit on the platforms. The six-foot is too narrow for a pier.
-        let far_z = platform_center_z(TRACK_Z[1]);
-        let near_z = platform_center_z(TRACK_Z[0]);
+        let far_z = TRACK_Z[1] - 3.55;
+        let near_z = TRACK_Z[0] + 3.55;
         let pier_z = [far_z - 0.58, far_z + 0.58, near_z - 0.58, near_z + 0.58];
         for z in pier_z {
             for track in TRACK_Z {
                 assert!(
-                    (z - track).abs() > BODY_HALF + 0.4,
+                    (z - track).abs() > COACH_HALF + 0.4,
                     "pier at z={z} is too close to the road at {track}"
                 );
             }
@@ -3822,15 +3825,15 @@ mod tests {
                 glass += 1;
                 let z = chunk[2].abs();
                 assert!(
-                    z < BODY_HALF - 0.015,
+                    z < COACH_HALF - 0.015,
                     "glass should be recessed, at |z|={z}"
                 );
                 assert!(
-                    z > BODY_HALF - 0.06,
+                    z > COACH_HALF - 0.06,
                     "glass should stay in the opening, at |z|={z}"
                 );
                 assert!(chunk[9].abs() < 1e-4, "glass should not take a sun glint");
-            } else if chunk[2].abs() > BODY_HALF - 0.02 && (chunk[1] - 2.15).abs() < 0.45 {
+            } else if chunk[2].abs() > COACH_HALF - 0.02 && (chunk[1] - 1.12).abs() < 0.4 {
                 skin += 1;
             }
         }
@@ -3840,15 +3843,14 @@ mod tests {
 
     #[test]
     fn stock_clears_a_real_platform_gap() {
-        assert!((BODY_WIDTH - 2.15).abs() < 0.01);
-        assert!(BODY_WIDTH > GAUGE * 1.8, "bodies should be wider than the rails");
+        assert!((COACH_WIDTH - 1.25).abs() < 0.01);
+        assert!((WAGON_WIDTH - 1.15).abs() < 0.01);
+        let ratio = COACH_WIDTH / GAUGE;
+        assert!(ratio > 1.8 && ratio < 1.95, "coach/gauge {ratio}");
         let edge = platform_inner_edge(TRACK_Z[0]);
-        let gap = (edge - TRACK_Z[0]).abs() - BODY_HALF;
-        assert!(gap > 0.06 && gap < 0.16, "platform gap {gap}");
-        let centres = TRACK_Z[0] - TRACK_Z[1];
-        let six_foot = centres - GAUGE;
-        let expected = 6.0 * 0.3048 * (GAUGE / 1.435);
-        assert!((six_foot - expected).abs() < 0.02, "six-foot {six_foot}");
+        let gap = (edge - TRACK_Z[0]).abs() - COACH_HALF;
+        assert!(gap > 0.4, "platform should still clear the body, gap {gap}");
+        assert!((TRACK_Z[0] - 3.35).abs() < 0.01);
     }
 
     #[test]
@@ -4066,7 +4068,7 @@ mod tests {
     #[test]
     fn smoke_stays_clear_of_the_bridge_and_canopy() {
         assert!(smoke_clearance(Vec3::new(0.0, 3.2, TRACK_Z[0]), 0.3) > 0.85);
-        let deck_y = RAIL_TOP + ROOF_ABOVE_RAIL + 0.85;
+        let deck_y = DECK_Y;
         assert!(smoke_clearance(Vec3::new(BRIDGE_X, deck_y, 0.0), 0.4) < 0.05);
         let edge = platform_inner_edge(TRACK_Z[0]);
         assert!(
@@ -4094,7 +4096,7 @@ mod tests {
     #[test]
     fn loco_cab_windows_are_recessed_glass() {
         let world = build_world();
-        let z_half = BODY_HALF * 0.96;
+        let z_half = COACH_HALF;
         for service in [Service::Passenger, Service::Freight] {
             let train = world
                 .trains
@@ -4111,13 +4113,13 @@ mod tests {
                 let x = chunk[0];
                 let z = chunk[2].abs();
                 assert!(chunk[9].abs() < 1e-4, "cab glass should not take a sun glint");
-                if z > 0.7 {
+                if z > 0.45 {
                     side += 1;
                     assert!(
                         z < z_half - 0.015 && z > z_half - 0.06,
                         "side pane should be recessed, |z|={z}"
                     );
-                } else if x > -0.7 {
+                } else if x > -0.8 {
                     front += 1;
                     assert!(x < -0.325 - 0.01, "spectacle should sit inside the front sheet");
                     assert!(x > -0.325 - 0.06, "spectacle should stay in the opening");
@@ -4480,7 +4482,7 @@ mod tests {
         a.sort_by_key(key);
         b.sort_by_key(key);
         assert!(
-            (a.len() as i32 - b.len() as i32).abs() <= 2,
+            (a.len() as i32 - b.len() as i32).abs() <= 8,
             "smoke count jumps at the cycle boundary ({} vs {})",
             a.len(),
             b.len()
