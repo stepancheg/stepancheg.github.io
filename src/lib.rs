@@ -670,7 +670,9 @@ fn camera(
         target.z + horizontal * yaw.cos(),
     );
     let aspect = width as f32 / height.max(1) as f32;
-    let projection = Mat4::perspective_rh(48_f32.to_radians(), aspect, 0.25, 480.0);
+    // Near 0.5 and far 340 keep the depth range tight enough for a phone's
+    // depth buffer. The sky dome is 190 across, and the orbit stays outside 0.5.
+    let projection = Mat4::perspective_rh(48_f32.to_radians(), aspect, 0.5, 340.0);
     let view = Mat4::look_at_rh(eye, target, Vec3::Y);
     (eye, projection * view)
 }
@@ -950,7 +952,7 @@ fn booking_board_mesh(renderer: &Renderer) -> Result<GpuMesh, JsValue> {
     let board = scene::booking_board();
     let normal = Vec3::new(0.0, 0.0, board.face);
     let right = Vec3::X;
-    let center = board.center + normal * 0.05;
+    let center = board.center + normal * 0.04;
     let hw = board.width * 0.5;
     let hh = board.height * 0.5;
     let corners = [

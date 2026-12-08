@@ -708,16 +708,18 @@ fn add_segmental_arch(
         let a = std::f32::consts::PI * (i as f32 + 0.5) / voussoirs as f32;
         let px = x + radius * a.cos();
         let py = spring_y + radius * a.sin() * 0.55;
+        // Keyed a little into the wall and standing proud of it, so the
+        // voussoir does not share a face with the brick.
         mesh.add_box(
-            Vec3::new(px, py, z + face * 0.05),
-            Vec3::new(0.18, 0.16, 0.10),
+            Vec3::new(px, py, z + face * 0.015),
+            Vec3::new(0.16, 0.14, 0.06),
             [0.52, 0.18, 0.13],
         );
     }
     mesh.material = 0.0;
     mesh.add_box(
-        Vec3::new(x, spring_y + radius * 0.58, z + face * 0.08),
-        Vec3::new(0.20, 0.26, 0.12),
+        Vec3::new(x, spring_y + radius * 0.58, z + face * 0.03),
+        Vec3::new(0.18, 0.22, 0.07),
         stone,
     );
     mesh.material = saved;
@@ -790,7 +792,7 @@ pub struct BookingBoard {
 pub fn booking_board() -> BookingBoard {
     let m = station_metrics();
     BookingBoard {
-        center: Vec3::new(m.door_x, m.floor_y + 2.55, m.back_z - 0.92),
+        center: Vec3::new(m.door_x, m.floor_y + 2.56, m.back_z - 0.98),
         face: -1.0,
         width: 2.15,
         height: 0.36,
@@ -896,7 +898,7 @@ fn add_station_shell(
     let door_gap = (opening.x0 - 0.05, opening.x1 + 0.05);
     let win_gap = |cx: f32, half: f32| (cx - half, cx + half);
     add_course(
-        mesh, x0, x1, m.back_z, m.front_z, y0 + 0.22, 0.40, 0.08, &[door_gap], plinth,
+        mesh, x0, x1, m.back_z, m.front_z, y0 + 0.22, 0.40, 0.045, &[door_gap], plinth,
     );
     mesh.material = 3.0;
     add_course(
@@ -907,7 +909,7 @@ fn add_station_shell(
         m.front_z,
         y0 + 1.15,
         0.22,
-        0.06,
+        0.032,
         &[
             win_gap(m.door_x - 2.15, 0.42),
             door_gap,
@@ -923,7 +925,7 @@ fn add_station_shell(
         m.front_z,
         y0 + 2.45,
         0.18,
-        0.06,
+        0.032,
         &[
             win_gap(m.door_x - 2.15, 0.38),
             win_gap(m.door_x, 0.38),
@@ -978,7 +980,7 @@ fn add_station_shell(
     );
     add_lintel(
         mesh,
-        Vec3::new(m.door_x, door_y1 + 0.06, m.front_z + 0.02),
+        Vec3::new(m.door_x, door_y1 + 0.06, m.front_z + 0.045),
         1.0,
         true,
         door_half * 2.0,
@@ -1030,9 +1032,10 @@ fn add_station_shell(
         Vec3::new(2.5, 0.16, 0.70),
         stone,
     );
+    // Sits just above and in front of the cornice, not in the same plane.
     mesh.add_box(
-        Vec3::new(m.door_x, y0 + 2.55, m.back_z - 0.88),
-        Vec3::new(2.3, 0.40, 0.08),
+        Vec3::new(m.door_x, y0 + 2.56, m.back_z - 0.98),
+        Vec3::new(2.2, 0.32, 0.05),
         [0.12, 0.28, 0.20],
     );
     // A few iron columns under the cornice, the small porte-cochere.
@@ -1064,6 +1067,9 @@ fn add_station_shell(
     mesh.material = 0.0;
 }
 
+/// A band on the outside of the four walls. `project` is how far the outer
+/// face stands proud of the brick; a little of the band is buried in the
+/// wall so the two faces are not the same plane.
 fn add_course(
     mesh: &mut MeshBuilder,
     x0: f32,
@@ -1072,31 +1078,37 @@ fn add_course(
     z1: f32,
     y: f32,
     height: f32,
-    thick: f32,
+    project: f32,
     gaps: &[(f32, f32)],
     color: [f32; 3],
 ) {
+    let embed = 0.025;
+    let span = project + embed;
+    // Centre sits `shift` outward of the wall face.
+    let shift = (project - embed) * 0.5;
     let z_mid = (z0 + z1) * 0.5;
-    let depth = z1 - z0;
+    let side_len = (z1 - z0) - 0.20;
     mesh.add_box(
-        Vec3::new(x0 + thick * 0.5, y, z_mid),
-        Vec3::new(thick, height, depth),
+        Vec3::new(x0 - shift, y, z_mid),
+        Vec3::new(span, height, side_len),
         color,
     );
     mesh.add_box(
-        Vec3::new(x1 - thick * 0.5, y, z_mid),
-        Vec3::new(thick, height, depth),
+        Vec3::new(x1 + shift, y, z_mid),
+        Vec3::new(span, height, side_len),
         color,
     );
     let mut gaps = gaps.to_vec();
     gaps.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-    for edge in [z0 + thick * 0.5, z1 - thick * 0.5] {
+    // Back face is z0 (outward −Z); front face is z1 (outward +Z).
+    for (face, outward) in [(z0, -1.0_f32), (z1, 1.0)] {
+        let edge = face + outward * shift;
         let mut cursor = x0;
         for (a, b) in &gaps {
             if *a > cursor + 0.04 {
                 mesh.add_box(
                     Vec3::new((cursor + *a) * 0.5, y, edge),
-                    Vec3::new(*a - cursor, height, thick),
+                    Vec3::new(*a - cursor, height, span),
                     color,
                 );
             }
@@ -1105,7 +1117,7 @@ fn add_course(
         if x1 > cursor + 0.04 {
             mesh.add_box(
                 Vec3::new((cursor + x1) * 0.5, y, edge),
-                Vec3::new(x1 - cursor, height, thick),
+                Vec3::new(x1 - cursor, height, span),
                 color,
             );
         }
@@ -1151,7 +1163,7 @@ fn add_booking_hall(
         mesh,
         ix0,
         ix1,
-        dado,
+        dado - 0.012,
         y0 + 2.35,
         iz1,
         lining,
@@ -1163,7 +1175,7 @@ fn add_booking_hall(
         mesh,
         ix0,
         ix1,
-        dado,
+        dado - 0.012,
         y0 + 2.35,
         iz0,
         lining,
@@ -1176,8 +1188,8 @@ fn add_booking_hall(
         cream,
     );
     mesh.add_box(
-        Vec3::new(ix0, dado + 0.65, m.bz),
-        Vec3::new(lining, 1.30, iz1 - iz0),
+        Vec3::new(ix0, dado + 0.64, m.bz),
+        Vec3::new(lining, 1.32, iz1 - iz0),
         green,
     );
     mesh.add_box(
@@ -1186,8 +1198,8 @@ fn add_booking_hall(
         cream,
     );
     mesh.add_box(
-        Vec3::new(ix1, dado + 0.65, m.bz),
-        Vec3::new(lining, 1.30, iz1 - iz0),
+        Vec3::new(ix1, dado + 0.64, m.bz),
+        Vec3::new(lining, 1.32, iz1 - iz0),
         green,
     );
     // Ticket window in the right-hand wall, set proud of the paint.
@@ -1214,15 +1226,15 @@ fn add_booking_hall(
     // Clock and a notice, on the forecourt wall beside the rear door,
     // so they show through the platform doorway.
     mesh.add_cylinder(
-        Vec3::new(m.door_x + 1.15, y0 + 1.85, iz0 + 0.02),
-        Vec3::new(m.door_x + 1.15, y0 + 1.85, iz0 + 0.08),
+        Vec3::new(m.door_x + 1.15, y0 + 1.85, iz0 + 0.05),
+        Vec3::new(m.door_x + 1.15, y0 + 1.85, iz0 + 0.12),
         0.16,
         16,
         [0.93, 0.90, 0.82],
     );
     mesh.add_box(
-        Vec3::new(m.door_x - 1.2, y0 + 1.7, iz0 + 0.05),
-        Vec3::new(0.55, 0.7, 0.04),
+        Vec3::new(m.door_x - 1.2, y0 + 1.7, iz0 + 0.07),
+        Vec3::new(0.55, 0.7, 0.03),
         [0.15, 0.32, 0.22],
     );
     // Shade around the lamp. The bulb itself is drawn emissive each frame.
@@ -1279,17 +1291,23 @@ fn add_station(mesh: &mut MeshBuilder, glass: &mut MeshBuilder) {
         mesh, glass, brick, brick_dark, yellow, stone, iron, wood, door,
     );
     mesh.material = 3.0;
+    // Quoins stand 4 cm proud of both faces, clear of the string course.
     for sx in [-1.0_f32, 1.0] {
         for sz in [-1.0_f32, 1.0] {
             mesh.add_box(
-                Vec3::new(bx + sx * (bw * 0.5), by, bz + sz * (bd * 0.5)),
-                Vec3::new(0.28, bh + 0.04, 0.28),
+                Vec3::new(
+                    bx + sx * (bw * 0.5 + 0.02),
+                    by,
+                    bz + sz * (bd * 0.5 + 0.02),
+                ),
+                Vec3::new(0.24, bh + 0.02, 0.24),
                 yellow,
             );
         }
     }
     // Windows and a door on the rail side of the building (+Z).
-    let face_z = bz + bd * 0.5 + 0.04;
+    // Reveal and pane sit in front of the wall face, not on it.
+    let wall_face = bz + bd * 0.5;
     let saved_wall = mesh.material;
     for (wx, wy) in [
         (-2.1, 2.35),
@@ -1300,19 +1318,19 @@ fn add_station(mesh: &mut MeshBuilder, glass: &mut MeshBuilder) {
     ] {
         mesh.material = saved_wall;
         mesh.add_box(
-            Vec3::new(bx + wx, platform_top + wy, face_z),
-            Vec3::new(0.7, 0.85, 0.08),
+            Vec3::new(bx + wx, platform_top + wy, wall_face + 0.045),
+            Vec3::new(0.7, 0.85, 0.05),
             brick_dark,
         );
         mesh.material = 0.0;
         mesh.add_box(
-            Vec3::new(bx + wx, platform_top + wy, face_z + 0.04),
-            Vec3::new(0.48, 0.62, 0.06),
+            Vec3::new(bx + wx, platform_top + wy, wall_face + 0.085),
+            Vec3::new(0.48, 0.62, 0.03),
             window,
         );
         add_lintel(
             mesh,
-            Vec3::new(bx + wx, platform_top + wy + 0.48, face_z),
+            Vec3::new(bx + wx, platform_top + wy + 0.48, wall_face + 0.04),
             1.0,
             true,
             0.7,
@@ -1404,21 +1422,21 @@ fn add_station(mesh: &mut MeshBuilder, glass: &mut MeshBuilder) {
     let lamp_z = inner_z - 0.85;
     mesh.add_cylinder(
         Vec3::new(lamp_x, platform_top, lamp_z),
-        Vec3::new(lamp_x, platform_top + 2.15, lamp_z),
-        0.045,
+        Vec3::new(lamp_x, platform_top + 1.55, lamp_z),
+        0.04,
         16,
         iron,
     );
     mesh.specular = 0.0;
     mesh.add_box(
-        Vec3::new(lamp_x, platform_top + 2.28, lamp_z),
-        Vec3::new(0.28, 0.22, 0.28),
+        Vec3::new(lamp_x, platform_top + 1.66, lamp_z),
+        Vec3::new(0.22, 0.16, 0.22),
         [0.95, 0.84, 0.45],
     );
     mesh.specular = 0.04;
     mesh.add_box(
-        Vec3::new(lamp_x, platform_top + 2.42, lamp_z),
-        Vec3::new(0.36, 0.06, 0.36),
+        Vec3::new(lamp_x, platform_top + 1.76, lamp_z),
+        Vec3::new(0.28, 0.045, 0.28),
         iron,
     );
     mesh.specular = 0.0;
@@ -1563,20 +1581,21 @@ fn add_nameboard(mesh: &mut MeshBuilder, center: Vec3) {
 }
 
 fn add_bench(mesh: &mut MeshBuilder, origin: Vec3, wood: [f32; 3], iron: [f32; 3], look_z: f32) {
+    // Seat top at 0.22, about knee height for a 0.78 figure.
     mesh.add_box(
-        origin + Vec3::new(0.0, 0.42, 0.0),
-        Vec3::new(1.35, 0.08, 0.42),
+        origin + Vec3::new(0.0, 0.20, 0.0),
+        Vec3::new(1.05, 0.04, 0.32),
         wood,
     );
     mesh.add_box(
-        origin + Vec3::new(0.0, 0.68, -look_z * 0.16),
-        Vec3::new(1.35, 0.42, 0.06),
+        origin + Vec3::new(0.0, 0.36, -look_z * 0.12),
+        Vec3::new(1.05, 0.28, 0.035),
         wood,
     );
-    for sx in [-0.55_f32, 0.55] {
+    for sx in [-0.42_f32, 0.42] {
         mesh.add_box(
-            origin + Vec3::new(sx, 0.22, 0.0),
-            Vec3::new(0.06, 0.4, 0.36),
+            origin + Vec3::new(sx, 0.10, 0.0),
+            Vec3::new(0.035, 0.20, 0.26),
             iron,
         );
     }
@@ -1782,19 +1801,19 @@ fn add_footbridge(
     let lamp_z = near_inner + 0.9;
     mesh.add_cylinder(
         Vec3::new(lamp_x, platform_top, lamp_z),
-        Vec3::new(lamp_x, platform_top + 2.15, lamp_z),
-        0.045,
+        Vec3::new(lamp_x, platform_top + 1.55, lamp_z),
+        0.04,
         16,
         iron,
     );
     mesh.add_box(
-        Vec3::new(lamp_x, platform_top + 2.28, lamp_z),
-        Vec3::new(0.28, 0.22, 0.28),
+        Vec3::new(lamp_x, platform_top + 1.66, lamp_z),
+        Vec3::new(0.22, 0.16, 0.22),
         [0.95, 0.84, 0.45],
     );
     mesh.add_box(
-        Vec3::new(lamp_x, platform_top + 2.42, lamp_z),
-        Vec3::new(0.36, 0.06, 0.36),
+        Vec3::new(lamp_x, platform_top + 1.76, lamp_z),
+        Vec3::new(0.28, 0.045, 0.28),
         iron,
     );
 }
