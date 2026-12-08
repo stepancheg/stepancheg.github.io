@@ -179,6 +179,27 @@ float slate_hash(vec2 p) {
     return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
 }
 
+// Integral of a periodic pulse of `width` starting at each multiple of `period`.
+// Box-filtering this gives a mortar line that turns into its mean coverage
+// once the line is thinner than a pixel, including at a grazing angle.
+float pulse_integral(float x, float period, float width) {
+    float cells = floor(x / period);
+    float within = x - cells * period;
+    return cells * width + min(within, width);
+}
+
+float pulse_coverage(float coord, float period, float width, float fw) {
+    fw = max(fw, 1e-5);
+    float a = coord - 0.5 * fw;
+    float b = coord + 0.5 * fw;
+    return (pulse_integral(b, period, width) - pulse_integral(a, period, width)) / fw;
+}
+
+// Full contrast above `hi` pixels per feature, gone by `lo`.
+float pixel_keep(float feature, float fw, float lo, float hi) {
+    return smoothstep(lo, hi, feature / max(fw, 1e-5));
+}
+
 // Axes on the roof plane. Up-slope follows the steepest rise. A flat ridge
 // cap has no slope, so its courses run across the ridge instead.
 void roof_axes(vec3 n, out vec3 up_slope, out vec3 along) {
@@ -193,8 +214,9 @@ void roof_axes(vec3 n, out vec3 up_slope, out vec3 along) {
 }
 
 // Welsh slate. Courses are about 0.25 m of exposure (0.195 scene units,
-// since 1.12 units is the 1.435 m gauge). The pattern fades once a course
-// is only a pixel or two across, so a distant roof stays a flat grey.
+// since 1.12 units is the 1.435 m gauge). Joints and the per-slate tint
+// each fade from their own screen-space size, so a distant roof goes flat
+// before the courses can moiré.
 void roof_surface(vec3 world, float material, inout vec3 n, inout vec3 albedo, inout float gloss) {
     vec3 up_s;
     vec3 along;
@@ -208,45 +230,53 @@ void roof_surface(vec3 world, float material, inout vec3 n, inout vec3 albedo, i
     float u = dot(world, along);
     float v_fw = max(fwidth(v), 1e-4);
     float u_fw = max(fwidth(u), 1e-4);
-    float alias = smoothstep(course * 0.4, course * 2.4, v_fw);
+    float keep_v = pixel_keep(course, v_fw, 1.0, 3.0);
+    float keep_u = pixel_keep(width, u_fw, 1.0, 3.0);
+    // Tint drops out before the joints: it is noise by the time a slate is a few pixels.
+    float hash_keep = min(
+        pixel_keep(course, v_fw, 4.0, 10.0),
+        pixel_keep(width, u_fw, 4.0, 10.0)
+    );
 
     if (iron) {
         float phase = v / course * 6.2831853;
-        float wave = sin(phase) * (1.0 - alias);
+        float fw_phase = v_fw / course * 6.2831853;
+        float sinc = fw_phase < 1e-2 ? 1.0 : sin(fw_phase * 0.5) / (fw_phase * 0.5);
+        float wave = sin(phase) * sinc * keep_v;
         vec3 tone = vec3(0.62, 0.64, 0.62) * (0.78 + 0.22 * wave);
         albedo = pow(tone, vec3(2.2));
-        n = normalize(n + up_s * cos(phase) * 0.5 * (1.0 - alias));
-        gloss = mix(0.05, 0.02, alias);
+        n = normalize(n + up_s * cos(phase) * sinc * 0.5 * keep_v);
+        gloss = mix(0.05, 0.02, 1.0 - keep_v);
         return;
     }
 
-    float course_f = v / course;
-    float course_i = floor(course_f);
-    float along_f = u / width + mod(course_i, 2.0) * 0.5;
+    float course_i = floor(v / course);
+    float stagger = mod(course_i, 2.0) * 0.5 * width;
+    float along_f = (u + stagger) / width;
     float slate_i = floor(along_f);
     float h = slate_hash(vec2(course_i, slate_i));
     float h2 = slate_hash(vec2(slate_i + 17.0, course_i * 0.37));
     vec3 blue = vec3(0.40, 0.46, 0.54);
     vec3 purple = vec3(0.46, 0.40, 0.50);
+    vec3 average = ridge ? vec3(0.30, 0.32, 0.36) : vec3(0.42, 0.45, 0.50);
     vec3 tone = mix(blue, purple, smoothstep(0.25, 0.75, h));
-    tone *= mix(0.84, 1.06, h2);
-    float frac_v = fract(course_f);
-    float lip_w = clamp(v_fw / course, 0.045, 0.45);
-    float lip = smoothstep(0.0, lip_w, frac_v);
-    tone *= mix(0.58, 1.0, lip);
-    float joint = min(fract(along_f), 1.0 - fract(along_f));
-    float joint_w = clamp(u_fw / width, 0.02, 0.35);
-    tone *= mix(0.75, 1.0, smoothstep(0.0, joint_w, joint));
+    tone *= mix(0.90, 1.06, h2);
+    tone = mix(average, tone, hash_keep);
+    // Box-filtered lip under each course, and the staggered perpend.
+    float lip_w = course * 0.07;
+    float lip = pulse_coverage(v, course, lip_w, v_fw);
+    lip = mix(0.0, lip, keep_v);
+    float seam = pulse_coverage(u + stagger, width, width * 0.04, u_fw);
+    seam = mix(0.0, seam, keep_u);
+    tone *= mix(1.0, 0.58, lip);
+    tone *= mix(1.0, 0.78, seam);
     if (ridge) {
-        tone *= vec3(0.72, 0.73, 0.76);
+        tone *= vec3(0.86, 0.87, 0.90);
     }
-    vec3 average = ridge ? vec3(0.28, 0.30, 0.34) : vec3(0.40, 0.43, 0.47);
-    tone = mix(tone, average, alias);
     albedo = pow(tone, vec3(2.2));
-    float tilt = (1.0 - alias) * (0.45 - frac_v) * 0.6;
+    float tilt = keep_v * (0.45 - fract(v / course)) * 0.55 * (1.0 - lip);
     n = normalize(n + up_s * tilt);
-    // A little per-slate roughness, still matte.
-    gloss = mix(0.004, 0.018, h2) * (1.0 - alias);
+    gloss = mix(0.004, 0.018, h2) * hash_keep;
 }
 
 // Flemish bond. 75 mm courses, 215 mm stretchers, 102.5 mm headers, 10 mm
@@ -263,13 +293,20 @@ void brick_surface(vec3 world, float material, inout vec3 n, inout vec3 albedo, 
     float stretcher = 0.225 * metre;
     float header = 0.1125 * metre;
     float repeat_w = stretcher + header;
-    float v_fw = max(fwidth(v), 1e-4);
-    float u_fw = max(fwidth(u), 1e-4);
-    float alias = smoothstep(course * 0.4, course * 2.4, v_fw);
+    // Separate footprints. A grazing wall makes u_fw large while v_fw stays
+    // small, so the perpends drop out before the bed joints do.
+    float v_fw = max(fwidth(v), 1e-5);
+    float u_fw = max(fwidth(u), 1e-5);
+    float bed_keep = pixel_keep(course, v_fw, 1.0, 3.0);
+    float vert_keep = pixel_keep(header, u_fw, 1.0, 3.0);
+    // Per-brick colour is the first thing to alias, so it fades while joints are still crisp.
+    float hash_keep = min(
+        pixel_keep(course, v_fw, 4.0, 10.0),
+        pixel_keep(header, u_fw, 4.0, 10.0)
+    );
 
     bool gauged = material > 3.3;
-    float course_f = v / course;
-    float course_i = floor(course_f);
+    float course_i = floor(v / course);
     // Half a repeat puts the next course's header over the stretcher below.
     float shift = gauged ? 0.0 : mod(course_i, 2.0) * repeat_w * 0.5;
     float along = u + shift;
@@ -277,23 +314,27 @@ void brick_surface(vec3 world, float material, inout vec3 n, inout vec3 albedo, 
     if (pos < 0.0) {
         pos += repeat_w;
     }
-    bool is_header = !gauged && pos >= stretcher;
-    float brick_w = is_header ? header : (gauged ? header : stretcher);
-    float local = is_header ? pos - stretcher : (gauged ? mod(along, header) : pos);
-    if (gauged && local < 0.0) {
-        local += header;
+
+    float bed = pulse_coverage(v, course, joint, v_fw);
+    bed = mix(joint / course, bed, bed_keep);
+    float hair = pulse_coverage(v, course, joint * 0.35, v_fw) * bed_keep;
+    float vert;
+    float vert_mean;
+    if (gauged) {
+        vert = pulse_coverage(u, header, joint, u_fw);
+        vert_mean = joint / header;
+    } else {
+        float left = pulse_coverage(along, repeat_w, joint, u_fw);
+        float mid = pulse_coverage(along - stretcher, repeat_w, joint, u_fw);
+        vert = clamp(left + mid, 0.0, 1.0);
+        vert_mean = min(2.0 * joint / repeat_w, 1.0);
     }
+    vert = mix(vert_mean, vert, vert_keep);
+    float mortar = clamp(max(bed, vert), 0.0, 1.0);
 
-    float fv = fract(course_f);
-    float joint_v = max(joint / course, v_fw / course);
-    float mortar_v = 1.0 - smoothstep(joint_v * 0.2, joint_v, fv);
-    float joint_u = max(joint / brick_w, u_fw / brick_w);
-    float mortar_u = 1.0 - smoothstep(joint_u * 0.2, joint_u, local / brick_w);
-    float mortar = clamp(max(mortar_v, gauged ? mortar_u * 0.2 : mortar_u), 0.0, 1.0);
-    mortar *= 1.0 - alias;
-
+    float header_amt = gauged ? 0.0 : smoothstep(stretcher - u_fw, stretcher + u_fw, pos);
     float brick_i = floor(along / repeat_w);
-    float h = slate_hash(vec2(course_i, brick_i + (is_header ? 19.0 : 0.0)));
+    float h = slate_hash(vec2(course_i, brick_i + header_amt * 19.0));
     bool stock = v_color.r > 0.55 && v_color.g > v_color.r * 0.72 && v_color.b < v_color.g * 0.85;
     vec3 lo = stock ? vec3(0.70, 0.56, 0.30) : vec3(0.42, 0.15, 0.11);
     vec3 hi = stock ? vec3(0.88, 0.74, 0.44) : vec3(0.64, 0.26, 0.17);
@@ -302,29 +343,20 @@ void brick_surface(vec3 world, float material, inout vec3 n, inout vec3 albedo, 
         hi = vec3(0.55, 0.18, 0.13);
         stock = false;
     }
-    vec3 brick = mix(lo, hi, h);
-    if (is_header) {
-        brick *= 0.88;
-    }
+    vec3 mean = 0.5 * (lo + hi) * 0.94;
+    vec3 varied = mix(lo, hi, h);
+    varied *= mix(1.0, 0.88, header_amt);
+    vec3 brick = mix(mean, varied, hash_keep);
     bool plinth = (material > 3.05 && material < 3.28) || (v < 0.42 && !gauged);
     if (plinth) {
         brick *= 0.74;
     }
     vec3 mortar_col = stock ? vec3(0.80, 0.76, 0.66) : vec3(0.74, 0.70, 0.64);
     vec3 tone = mix(brick, mortar_col, mortar);
-    // A darker hairline in the joint so the courses catch the light.
-    tone *= mix(1.0, 0.80, mortar * smoothstep(joint_v, joint_v * 0.35, fv));
-    vec3 average = stock ? vec3(0.78, 0.64, 0.38) : vec3(0.52, 0.20, 0.15);
-    if (gauged) {
-        average = vec3(0.48, 0.15, 0.11);
-    }
-    if (plinth) {
-        average *= 0.78;
-    }
-    tone = mix(tone, average, alias);
+    tone *= mix(1.0, 0.80, hair);
     albedo = pow(tone, vec3(2.2));
-    n = normalize(nrm + vec3(0.0, -0.55, 0.0) * mortar_v * (1.0 - alias) - nrm * mortar * 0.35);
-    gloss = (gauged ? 0.02 : 0.008) * (1.0 - alias);
+    n = normalize(nrm + vec3(0.0, -0.5, 0.0) * hair - nrm * vert * vert_keep * 0.28);
+    gloss = (gauged ? 0.02 : 0.008) * hash_keep;
 }
 
 void main() {
