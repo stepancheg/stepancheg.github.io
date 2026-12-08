@@ -107,6 +107,45 @@ pub struct World {
     pub trains: [TrainAsset; 4],
 }
 
+/// One fair-weather cumulus. The index picks a different lump layout.
+pub fn cumulus_mesh(index: u32) -> MeshData {
+    let mut mesh = MeshBuilder::new();
+    let mut rng = Rng(0xC10D_5EED ^ index.wrapping_mul(0x9E37_79B1));
+    let base = 0.0;
+    let lumps = 6 + (index % 5);
+    let white = [0.97, 0.97, 0.98];
+    for i in 0..lumps {
+        let wide = i == 0;
+        let ang = rng.range(0.0, std::f32::consts::TAU);
+        let reach = if wide { 0.0 } else { rng.range(0.25, 1.2) };
+        let rx = if wide {
+            rng.range(0.95, 1.2)
+        } else {
+            rng.range(0.36, 0.78)
+        };
+        let ry = if wide {
+            rng.range(0.72, 0.98)
+        } else {
+            rng.range(0.42, 0.9)
+        };
+        let rz = if wide {
+            rng.range(0.72, 0.98)
+        } else {
+            rng.range(0.3, 0.66)
+        };
+        // Cut only the lower portion, so the shared base is flat and the
+        // rest of each lump stays a rounded top.
+        let sit = if wide { 0.42 } else { rng.range(0.38, 0.72) };
+        let center = Vec3::new(
+            reach * ang.cos(),
+            base + ry * sit,
+            reach * ang.sin() * 0.72,
+        );
+        mesh.add_cumulus_lump(center, Vec3::new(rx, ry, rz), base, white);
+    }
+    mesh.finish()
+}
+
 pub fn build_world() -> World {
     let mut ground = MeshBuilder::new();
     add_ground(&mut ground);
@@ -120,25 +159,7 @@ pub fn build_world() -> World {
     let wheel = build_wheel();
     let mut puff = MeshBuilder::new();
     puff.add_smooth_ellipsoid(Vec3::ZERO, Vec3::ONE, [0.82, 0.84, 0.86]);
-    let mut cloud = MeshBuilder::new();
-    let white = [0.98, 0.98, 0.99];
-    let shade = [0.90, 0.93, 0.96];
-    cloud.add_ellipsoid(Vec3::ZERO, Vec3::new(1.7, 0.62, 1.05), white);
-    cloud.add_ellipsoid(
-        Vec3::new(1.25, 0.12, 0.15),
-        Vec3::new(1.05, 0.55, 0.85),
-        shade,
-    );
-    cloud.add_ellipsoid(
-        Vec3::new(-1.2, 0.05, -0.1),
-        Vec3::new(0.95, 0.5, 0.8),
-        white,
-    );
-    cloud.add_ellipsoid(
-        Vec3::new(0.15, 0.32, -0.25),
-        Vec3::new(0.75, 0.42, 0.65),
-        shade,
-    );
+    let cloud = cumulus_mesh(0);
 
     let trains = [
         build_passenger(
@@ -198,7 +219,7 @@ pub fn build_world() -> World {
     World {
         ground: ground.finish(),
         props: props.finish(),
-        cloud: cloud.finish(),
+        cloud,
         wheel: wheel.finish(),
         puff: puff.finish(),
         trains,

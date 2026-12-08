@@ -74,7 +74,7 @@ struct App {
     sky: GpuMesh,
     ground: GpuMesh,
     props: GpuMesh,
-    cloud: GpuMesh,
+    clouds: Vec<GpuMesh>,
     wheel: GpuMesh,
     puff: GpuMesh,
     lamp: GpuMesh,
@@ -127,7 +127,10 @@ fn boot() -> Result<(), JsValue> {
     let sky = renderer.upload(&geom::build_sky(190.0))?;
     let ground = renderer.upload(&world.ground)?;
     let props = renderer.upload(&world.props)?;
-    let cloud = renderer.upload(&world.cloud)?;
+    let mut clouds = Vec::with_capacity(7);
+    for i in 0..7 {
+        clouds.push(renderer.upload(&crate::scene::cumulus_mesh(i))?);
+    }
     let wheel = renderer.upload(&world.wheel)?;
     let puff = renderer.upload(&world.puff)?;
     let mut lamp_builder = MeshBuilder::new();
@@ -179,7 +182,7 @@ fn boot() -> Result<(), JsValue> {
         sky,
         ground,
         props,
-        cloud,
+        clouds,
         wheel,
         puff,
         lamp,
@@ -321,6 +324,7 @@ impl App {
             light_dir: self.light_dir,
             camera: eye,
             fog: FOG_COLOR,
+            cirrus_time: cirrus_time(self.unix_seconds),
         };
 
         self.renderer.begin_shadow();
@@ -355,14 +359,6 @@ impl App {
         };
 
         draw(&self.sky, Mat4::IDENTITY, MODE_SKY, false);
-        for i in 0..7 {
-            let model = cloud_model(i, self.unix_seconds);
-            let pos = model.transform_point3(Vec3::ZERO);
-            if pos.distance(uniforms.camera) < 10.0 {
-                continue;
-            }
-            draw(&self.cloud, model, MODE_UNLIT, false);
-        }
         draw(&self.ground, Mat4::IDENTITY, MODE_LIT, false);
         draw(&self.props, Mat4::IDENTITY, MODE_LIT, true);
         if !shadow {
@@ -408,8 +404,29 @@ impl App {
         }
 
         if !shadow {
+            self.draw_cumulus(uniforms);
             self.draw_smoke(uniforms);
             self.draw_signals(uniforms);
+        }
+    }
+
+    fn draw_cumulus(&self, uniforms: &FrameUniforms) {
+        let camera = uniforms.camera;
+        let mut order: Vec<(f32, i32)> = (0..self.clouds.len() as i32)
+            .map(|i| {
+                let pos = cloud_model(i, self.unix_seconds).transform_point3(Vec3::ZERO);
+                (pos.distance_squared(camera), i)
+            })
+            .collect();
+        order.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+        for (_, i) in order {
+            let model = cloud_model(i, self.unix_seconds);
+            let pos = model.transform_point3(Vec3::ZERO);
+            if pos.distance(camera) < 8.0 {
+                continue;
+            }
+            self.renderer
+                .draw_cumulus(&self.clouds[i as usize], &model, &uniforms.view_proj);
         }
     }
 
@@ -512,8 +529,20 @@ fn cloud_model(index: i32, unix_seconds: f64) -> Mat4 {
     let x = ((stagger + along).rem_euclid(span) - span * 0.5) as f32;
     let y = 28.0 + (index % 4) as f32 * 3.2;
     let z = -55.0 + index as f32 * 16.0;
-    let scale = 3.2 + (index % 3) as f32 * 1.1;
-    Mat4::from_translation(Vec3::new(x, y, z)) * Mat4::from_scale(Vec3::splat(scale))
+    let scale = Vec3::new(
+        3.8 + (index % 3) as f32 * 0.85,
+        3.05 + (index % 4) as f32 * 0.32,
+        3.15 + ((index * 2) % 5) as f32 * 0.4,
+    );
+    Mat4::from_translation(Vec3::new(x, y, z))
+        * Mat4::from_rotation_y(index as f32 * 0.85)
+        * Mat4::from_scale(scale)
+}
+
+fn cirrus_time(unix_seconds: f64) -> f32 {
+    // A million seconds still has fine precision in f32, and it is not the
+    // 360 s train cycle, so the high cloud does not jump or crawl.
+    unix_seconds.rem_euclid(1_000_000.0) as f32
 }
 
 #[cfg(test)]

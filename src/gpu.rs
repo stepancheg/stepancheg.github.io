@@ -67,6 +67,7 @@ uniform float u_mode;
 uniform vec3 u_tint;
 uniform float u_alpha;
 uniform float u_use_tex;
+uniform float u_time;
 
 out vec4 frag_color;
 
@@ -98,6 +99,48 @@ vec3 sky_srgb(float up) {
         return mix(horizon, midc, t / 0.35);
     }
     return mix(midc, zenith, (t - 0.35) / 0.65);
+}
+
+float hash21(vec2 p) {
+    return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+float vnoise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = hash21(i);
+    float b = hash21(i + vec2(1.0, 0.0));
+    float c = hash21(i + vec2(0.0, 1.0));
+    float d = hash21(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+float fbm(vec2 p) {
+    float v = 0.0;
+    float a = 0.5;
+    for (int i = 0; i < 4; i++) {
+        v += a * vnoise(p);
+        p = p * 2.03 + vec2(1.7, 9.2);
+        a *= 0.5;
+    }
+    return v;
+}
+
+// Thin high cloud. `time` is epoch seconds reduced in f64, so it does not
+// jump when the train cycle folds and does not crawl from a huge float.
+vec3 cirrus(vec3 dir, vec3 sky, float time) {
+    float up = max(dir.y, 0.0);
+    vec2 uv = dir.xz / max(up, 0.18);
+    vec2 drift = vec2(time * 0.0035, time * 0.0011);
+    float broad = vnoise(uv * 0.42 + drift * 0.4);
+    float fine = fbm(uv * 0.9 + drift);
+    float n = fine * 0.62 + broad * 0.38;
+    // Soft threshold: about a quarter of the sky, no hard speckle.
+    float cover = smoothstep(0.52, 0.74, n);
+    cover *= smoothstep(0.04, 0.32, up);
+    vec3 wisp = pow(vec3(0.93, 0.95, 0.98), vec3(2.2));
+    return mix(sky, wisp, cover * 0.36);
 }
 
 bool coach_window(vec2 p) {
@@ -382,6 +425,7 @@ void main() {
         float sun = pow(max(dot(dir, sun_dir), 0.0), 160.0);
         float glow = pow(max(dot(dir, sun_dir), 0.0), 7.0);
         color = albedo;
+        color = cirrus(dir, color, u_time);
         color += vec3(1.0, 0.96, 0.84) * sun;
         color += vec3(1.0, 0.78, 0.52) * glow * 0.28;
     } else {
@@ -404,6 +448,20 @@ void main() {
             vec3 view = normalize(u_camera - v_world);
             float spec = pow(max(dot(n, normalize(l + view)), 0.0), 22.0) * gloss * vis;
             color += spec * vec3(1.0, 0.98, 0.94);
+        } else if (u_mode > 1.38 && u_mode < 1.48) {
+            // Cumulus. Wrapped sun, cool belly, soft rim, no specular.
+            vec3 n = normalize(v_normal);
+            vec3 view = normalize(u_camera - v_world);
+            vec3 l = normalize(u_light_dir);
+            float wrap = 0.62;
+            float ndotl = clamp((dot(n, l) + wrap) / (1.0 + wrap), 0.0, 1.0);
+            vec3 belly = vec3(0.38, 0.46, 0.58);
+            vec3 top = vec3(0.98, 0.96, 0.91);
+            vec3 lit = mix(belly, top, ndotl);
+            lit = mix(lit, belly, smoothstep(0.45, -0.35, n.y));
+            color = lit;
+            float edge = smoothstep(0.02, 0.62, abs(dot(n, view)));
+            frag_alpha = edge;
         } else if (u_mode > 1.05 && u_mode < 1.35) {
             // Smoke. Feather the silhouette and wrap the light so a puff
             // reads as a soft cloud rather than a glassy ball.
@@ -464,6 +522,7 @@ struct ColorProgram {
     alpha: WebGlUniformLocation,
     albedo: WebGlUniformLocation,
     use_tex: WebGlUniformLocation,
+    time: WebGlUniformLocation,
 }
 
 pub struct Renderer {
@@ -481,6 +540,8 @@ pub struct FrameUniforms {
     pub light_dir: Vec3,
     pub camera: Vec3,
     pub fog: [f32; 3],
+    /// Epoch seconds reduced to a modest range, for the high-cloud drift.
+    pub cirrus_time: f32,
 }
 
 impl Renderer {
@@ -503,6 +564,7 @@ impl Renderer {
             alpha: loc(&gl, &color_program, "u_alpha")?,
             albedo: loc(&gl, &color_program, "u_albedo")?,
             use_tex: loc(&gl, &color_program, "u_use_tex")?,
+            time: loc(&gl, &color_program, "u_time")?,
             program: color_program,
         };
         gl.uniform1i(Some(&color.albedo), 1);
@@ -679,6 +741,7 @@ impl Renderer {
         gl.uniform1f(Some(&self.color.use_tex), 0.0);
         gl.uniform3f(Some(&self.color.tint), 1.0, 1.0, 1.0);
         gl.uniform1f(Some(&self.color.alpha), 1.0);
+        gl.uniform1f(Some(&self.color.time), uniforms.cirrus_time);
         gl.active_texture(Gl::TEXTURE0);
         gl.bind_texture(Gl::TEXTURE_2D, Some(&self.shadow_tex));
     }
@@ -721,6 +784,17 @@ impl Renderer {
             gl.depth_mask(true);
             gl.disable(Gl::BLEND);
         }
+    }
+
+    /// Soft cumulus. Depth-tested, not depth-written, with a feathered rim.
+    pub fn draw_cumulus(&self, mesh: &GpuMesh, model: &Mat4, view_proj: &Mat4) {
+        let gl = &self.gl;
+        gl.enable(Gl::BLEND);
+        gl.blend_func(Gl::SRC_ALPHA, Gl::ONE_MINUS_SRC_ALPHA);
+        gl.depth_mask(false);
+        self.draw_color(mesh, model, view_proj, 1.42);
+        gl.depth_mask(true);
+        gl.disable(Gl::BLEND);
     }
 
     pub fn draw_color(&self, mesh: &GpuMesh, model: &Mat4, view_proj: &Mat4, mode: f32) {

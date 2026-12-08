@@ -309,6 +309,67 @@ impl MeshBuilder {
         }
     }
 
+    /// Smooth ellipsoid clipped to a flat base, for a cumulus lump.
+    /// Vertices below `base_y` sit on that plane and point downward.
+    pub fn add_cumulus_lump(
+        &mut self,
+        center: Vec3,
+        radii: Vec3,
+        base_y: f32,
+        color: [f32; 3],
+    ) {
+        let stacks = 10u32;
+        let slices = 22u32;
+        let place = |dir: Vec3| -> (Vec3, Vec3) {
+            let mut position =
+                center + Vec3::new(dir.x * radii.x, dir.y * radii.y, dir.z * radii.z);
+            let mut normal = Vec3::new(dir.x / radii.x, dir.y / radii.y, dir.z / radii.z);
+            if position.y < base_y {
+                position.y = base_y;
+                normal = Vec3::new(normal.x * 0.25, -1.0, normal.z * 0.25);
+            }
+            (position, normal.normalize())
+        };
+        let (np, nn) = place(Vec3::Y);
+        let (sp, sn) = place(-Vec3::Y);
+        let north = self.push(np, nn, color);
+        let south = self.push(sp, sn, color);
+        let mut rings: Vec<Vec<u32>> = Vec::with_capacity(stacks as usize - 1);
+        for i in 1..stacks {
+            let phi = i as f32 / stacks as f32 * std::f32::consts::PI;
+            let mut ring = Vec::with_capacity(slices as usize);
+            for j in 0..slices {
+                let theta = j as f32 / slices as f32 * std::f32::consts::TAU;
+                let dir = Vec3::new(phi.sin() * theta.cos(), phi.cos(), phi.sin() * theta.sin());
+                let (position, normal) = place(dir);
+                ring.push(self.push(position, normal, color));
+            }
+            rings.push(ring);
+        }
+        let n = slices as usize;
+        for j in 0..n {
+            let j1 = (j + 1) % n;
+            self.add_indexed_tri(north, rings[0][j1], rings[0][j], center);
+            self.add_indexed_tri(
+                south,
+                rings[rings.len() - 1][j],
+                rings[rings.len() - 1][j1],
+                center,
+            );
+        }
+        for band in 0..rings.len() - 1 {
+            for j in 0..n {
+                let j1 = (j + 1) % n;
+                let a = rings[band][j];
+                let b = rings[band][j1];
+                let c = rings[band + 1][j];
+                let d = rings[band + 1][j1];
+                self.add_indexed_tri(a, b, d, center);
+                self.add_indexed_tri(a, d, c, center);
+            }
+        }
+    }
+
     /// Cone whose side normals are shared around the circumference, so the
     /// shading turns smoothly instead of showing a flat facet per side.
     pub fn add_smooth_cone(
