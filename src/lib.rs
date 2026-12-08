@@ -419,12 +419,20 @@ impl App {
             let life = puff.life.max(0.001);
             let u = (puff.age / life).clamp(0.0, 1.0);
             let scale = 0.16 + puff.vigor * 0.06 + u * (0.22 + puff.vigor * 0.14);
-            let alpha = (1.0 - u).powf(1.2) * (0.62 + puff.vigor * 0.28);
-            if alpha < 0.035 {
+            // The shader feathers the edge, so the core is a little denser.
+            let alpha = (1.0 - u).powf(1.15) * (0.82 + puff.vigor * 0.3);
+            if alpha < 0.04 {
                 continue;
             }
+            let wobble = (puff.position.x * 1.7 + puff.position.z * 0.9).sin();
+            let spin = puff.position.x * 0.7 + puff.position.y * 1.3 + puff.position.z * 0.4;
             let model = Mat4::from_translation(puff.position)
-                * Mat4::from_scale(Vec3::new(scale * 1.2, scale * 0.82, scale * 1.2));
+                * Mat4::from_rotation_y(spin)
+                * Mat4::from_scale(Vec3::new(
+                    scale * (1.18 + wobble * 0.1),
+                    scale * (0.74 + wobble.abs() * 0.12),
+                    scale * (1.02 - wobble * 0.08),
+                ));
             self.renderer
                 .draw_transparent(&self.puff, &model, &uniforms.view_proj, alpha);
         }

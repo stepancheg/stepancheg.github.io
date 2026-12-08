@@ -5,8 +5,8 @@
 
 use glam::Vec3;
 
-/// Position, normal, sRGB color, specular strength, diffuse wrap.
-pub const VERTEX_FLOATS: usize = 11;
+/// Position, normal, sRGB color, specular strength, diffuse wrap, material id.
+pub const VERTEX_FLOATS: usize = 12;
 
 #[derive(Clone, Debug)]
 pub struct MeshData {
@@ -23,6 +23,8 @@ pub struct MeshBuilder {
     pub specular: f32,
     /// Diffuse wrap copied into vertices pushed after this is set.
     pub wrap: f32,
+    /// 0 is ordinary paint. 1 marks coach window glass.
+    pub material: f32,
 }
 
 impl MeshBuilder {
@@ -32,6 +34,7 @@ impl MeshBuilder {
             indices: Vec::new(),
             specular: 0.0,
             wrap: 0.0,
+            material: 0.0,
         }
     }
 
@@ -56,8 +59,18 @@ impl MeshBuilder {
     ) -> u32 {
         let index = (self.vertices.len() / VERTEX_FLOATS) as u32;
         self.vertices.extend_from_slice(&[
-            position.x, position.y, position.z, normal.x, normal.y, normal.z, color[0], color[1],
-            color[2], specular, wrap,
+            position.x,
+            position.y,
+            position.z,
+            normal.x,
+            normal.y,
+            normal.z,
+            color[0],
+            color[1],
+            color[2],
+            specular,
+            wrap,
+            self.material,
         ]);
         index
     }

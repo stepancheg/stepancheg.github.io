@@ -2394,23 +2394,99 @@ struct TrainPalette {
     accent: [f32; 3],
 }
 
+/// Carriage side with the two windows set back into the panel, not stuck on it.
+fn add_coach_body(mesh: &mut MeshBuilder, cx: f32, color: [f32; 3]) {
+    let y0 = 0.59;
+    let y1 = 1.51;
+    let x0 = cx - 1.325;
+    let x1 = cx + 1.325;
+    let outer = 0.43_f32;
+    let recess = 0.025_f32;
+    let win_y = 1.12;
+    let win_hx = 0.23;
+    let win_hy = 0.18;
+    let openings = [cx - 0.65, cx + 0.55];
+    let win_bot = win_y - win_hy;
+    let win_top = win_y + win_hy;
+    let end_t = 0.07;
+
+    // Inner volume, clear of the glass, so a steep glance still meets a wall.
+    mesh.add_box(
+        Vec3::new(cx, (y0 + y1) * 0.5, 0.0),
+        Vec3::new((x1 - x0) - end_t * 2.0, (y1 - y0) - 0.02, 0.74),
+        scale_color(color, 0.55),
+    );
+    mesh.add_box(
+        Vec3::new(x0 + end_t * 0.5, (y0 + y1) * 0.5, 0.0),
+        Vec3::new(end_t, y1 - y0, outer * 2.0),
+        color,
+    );
+    mesh.add_box(
+        Vec3::new(x1 - end_t * 0.5, (y0 + y1) * 0.5, 0.0),
+        Vec3::new(end_t, y1 - y0, outer * 2.0),
+        color,
+    );
+
+    let saved = mesh.specular;
+    for &side in &[-1.0_f32, 1.0] {
+        let zc = side * (outer - recess * 0.5);
+        let mut panel = |xa: f32, xb: f32, ya: f32, yb: f32| {
+            if xb - xa < 0.015 || yb - ya < 0.015 {
+                return;
+            }
+            mesh.add_box(
+                Vec3::new((xa + xb) * 0.5, (ya + yb) * 0.5, zc),
+                Vec3::new(xb - xa, yb - ya, recess),
+                color,
+            );
+        };
+        let span0 = x0 + end_t;
+        let span1 = x1 - end_t;
+        panel(span0, span1, y0, win_bot);
+        panel(span0, span1, win_top, y1);
+        let mut edges = [span0, 0.0, 0.0, 0.0, 0.0, span1];
+        edges[1] = openings[0] - win_hx;
+        edges[2] = openings[0] + win_hx;
+        edges[3] = openings[1] - win_hx;
+        edges[4] = openings[1] + win_hx;
+        panel(edges[0], edges[1], win_bot, win_top);
+        panel(edges[2], edges[3], win_bot, win_top);
+        panel(edges[4], edges[5], win_bot, win_top);
+
+        mesh.specular = 0.0;
+        mesh.material = 1.0;
+        let glass = [0.09, 0.11, 0.10];
+        // A few millimetres inside the reveal so the pane does not fight the frame.
+        let gz = side * (outer - recess - 0.003);
+        for wx in openings {
+            let c = Vec3::new(wx, win_y, gz);
+            let interior = Vec3::new(wx, win_y, 0.0);
+            mesh.add_quad(
+                c + Vec3::new(-win_hx, -win_hy, 0.0),
+                c + Vec3::new(win_hx, -win_hy, 0.0),
+                c + Vec3::new(win_hx, win_hy, 0.0),
+                c + Vec3::new(-win_hx, win_hy, 0.0),
+                glass,
+                interior,
+            );
+        }
+        mesh.material = 0.0;
+        mesh.specular = saved;
+    }
+}
+
 fn build_passenger(palette: TrainPalette, road: usize, track_z: f32, direction: f32) -> TrainAsset {
     let mut mesh = MeshBuilder::new();
     let mut wheels = Vec::new();
     add_locomotive(&mut mesh, &mut wheels, &palette);
     let dark = [0.18, 0.17, 0.18];
-    let window = [0.72, 0.88, 0.92];
     let car_radius = 0.21;
     // Three carriages trailing behind the locomotive (local -X).
     mesh.specular = 0.04;
     for i in 0..3 {
         let cx = -3.55 - i as f32 * 3.25;
         mesh.add_box(Vec3::new(cx, 0.58, 0.0), Vec3::new(2.7, 0.16, 0.98), dark);
-        mesh.add_box(
-            Vec3::new(cx, 1.05, 0.0),
-            Vec3::new(2.65, 0.92, 0.86),
-            palette.car,
-        );
+        add_coach_body(&mut mesh, cx, palette.car);
         mesh.add_box(
             Vec3::new(cx, 1.56, 0.0),
             Vec3::new(2.8, 0.12, 0.98),
@@ -2421,15 +2497,6 @@ fn build_passenger(palette: TrainPalette, road: usize, track_z: f32, direction: 
             Vec3::new(2.66, 0.10, 0.90),
             palette.accent,
         );
-        for &dx in &[-0.65_f32, 0.55] {
-            for &side in &[-1.0_f32, 1.0] {
-                mesh.add_box(
-                    Vec3::new(cx + dx, 1.12, side * 0.45),
-                    Vec3::new(0.46, 0.36, 0.05),
-                    window,
-                );
-            }
-        }
         add_axles(&mut wheels, cx, 0.85, car_radius);
     }
     mesh.specular = 0.0;
@@ -3162,6 +3229,32 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn passenger_windows_sit_inside_the_body() {
+        let world = build_world();
+        let train = world
+            .trains
+            .iter()
+            .find(|train| train.service == Service::Passenger)
+            .unwrap();
+        let stride = crate::geom::VERTEX_FLOATS;
+        let mut glass = 0;
+        let mut skin = 0;
+        for chunk in train.mesh.vertices.chunks(stride) {
+            if chunk[11] > 0.5 {
+                glass += 1;
+                let z = chunk[2].abs();
+                assert!(z < 0.415, "glass should be recessed, at |z|={z}");
+                assert!(z > 0.38, "glass should stay in the opening, at |z|={z}");
+                assert!(chunk[9].abs() < 1e-4, "glass should not take a sun glint");
+            } else if chunk[2].abs() > 0.42 && (chunk[1] - 1.12).abs() < 0.2 {
+                skin += 1;
+            }
+        }
+        assert_eq!(glass, 72, "two panes on each side of three coaches");
+        assert!(skin > 0, "the side frame should still reach the outer skin");
     }
 
     #[test]

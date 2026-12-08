@@ -18,7 +18,7 @@ layout(location = 0) in vec3 a_pos;
 layout(location = 1) in vec3 a_normal;
 layout(location = 2) in vec3 a_color;
 layout(location = 3) in vec2 a_uv;
-layout(location = 4) in vec2 a_material;
+layout(location = 4) in vec3 a_material;
 
 uniform mat4 u_mvp;
 uniform mat4 u_model;
@@ -30,7 +30,7 @@ out vec3 v_color;
 out vec3 v_world;
 out vec4 v_shadow_clip;
 out vec2 v_uv;
-out vec2 v_material;
+out vec3 v_material;
 
 void main() {
     vec4 world = u_model * vec4(a_pos, 1.0);
@@ -53,7 +53,9 @@ in vec3 v_color;
 in vec3 v_world;
 in vec4 v_shadow_clip;
 in vec2 v_uv;
-in vec2 v_material;
+in vec3 v_material;
+
+uniform mat4 u_model;
 
 uniform sampler2DShadow u_shadow;
 uniform sampler2D u_albedo;
@@ -86,6 +88,67 @@ float shadow_visibility(vec4 clip) {
     return sum / 9.0;
 }
 
+vec3 sky_srgb(float up) {
+    vec3 zenith = vec3(0.34, 0.60, 0.90);
+    vec3 midc = vec3(0.50, 0.74, 0.94);
+    vec3 horizon = vec3(0.97, 0.87, 0.74);
+    float t = clamp(up * 2.4, 0.0, 1.0);
+    t = t * t * (3.0 - 2.0 * t);
+    if (t < 0.35) {
+        return mix(horizon, midc, t / 0.35);
+    }
+    return mix(midc, zenith, (t - 0.35) / 0.65);
+}
+
+bool coach_window(vec2 p) {
+    for (int i = 0; i < 3; i++) {
+        float cx = -3.55 - float(i) * 3.25;
+        if (abs(p.y - 1.12) < 0.17) {
+            if (abs(p.x - (cx - 0.65)) < 0.22 || abs(p.x - (cx + 0.55)) < 0.22) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+vec3 glass_color(vec3 n, vec3 world) {
+    vec3 to_cam = normalize(u_camera - world);
+    if (dot(n, to_cam) < 0.0) {
+        n = -n;
+    }
+    vec3 incident = -to_cam;
+    vec3 refl = reflect(incident, n);
+    vec3 sky = pow(sky_srgb(refl.y), vec3(2.2));
+    // Darkened grass and ballast. From above, the pane mostly shows this.
+    vec3 ground = pow(vec3(0.20, 0.24, 0.15), vec3(2.2));
+    vec3 env = refl.y >= 0.0 ? sky : ground;
+    float facing = clamp(dot(n, to_cam), 0.0, 1.0);
+    float fresnel = 0.04 + 0.96 * pow(1.0 - facing, 5.0);
+    vec3 interior = pow(vec3(0.09, 0.11, 0.10), vec3(2.2));
+    vec3 through = interior;
+    mat3 rot = transpose(mat3(u_model));
+    vec3 local = rot * (world - u_model[3].xyz);
+    vec3 local_dir = rot * normalize(world - u_camera);
+    float side = local.z >= 0.0 ? 1.0 : -1.0;
+    float z_far = -side * 0.402;
+    if (abs(local_dir.z) > 1e-4) {
+        float travel = (z_far - local.z) / local_dir.z;
+        if (travel > 0.0) {
+            vec2 exit_p = local.xy + local_dir.xy * travel;
+            if (coach_window(exit_p)) {
+                vec3 ahead = normalize(world - u_camera);
+                vec3 far_col = ahead.y >= 0.0 ? pow(sky_srgb(ahead.y), vec3(2.2)) : ground;
+                through = far_col * 0.78;
+            }
+        }
+    }
+    vec3 color = mix(through, env, fresnel);
+    float vis = shadow_visibility(v_shadow_clip);
+    color *= mix(0.62, 1.0, vis);
+    return color;
+}
+
 void main() {
     if (u_mode > 2.5) {
         frag_color = vec4(u_tint * u_alpha, u_alpha);
@@ -93,6 +156,7 @@ void main() {
     }
     vec3 albedo = pow(clamp(v_color, 0.0, 1.0), vec3(2.2));
     vec3 color;
+    float frag_alpha = u_alpha;
     if (u_mode > 1.5) {
         vec3 dir = normalize(v_world - u_camera);
         vec3 sun_dir = normalize(u_light_dir);
@@ -102,7 +166,9 @@ void main() {
         color += vec3(1.0, 0.96, 0.84) * sun;
         color += vec3(1.0, 0.78, 0.52) * glow * 0.28;
     } else {
-        if (u_mode < 0.5) {
+        if (u_mode < 0.5 && v_material.z > 0.5) {
+            color = glass_color(normalize(v_normal), v_world);
+        } else if (u_mode < 0.5) {
             vec3 n = normalize(v_normal);
             vec3 l = normalize(u_light_dir);
             float wrap = clamp(v_material.y, 0.0, 0.85);
@@ -120,6 +186,20 @@ void main() {
             float gloss = max(v_material.x, 0.0);
             float spec = pow(max(dot(n, normalize(l + view)), 0.0), 22.0) * gloss * vis;
             color += spec * vec3(1.0, 0.98, 0.94);
+        } else if (u_mode > 1.05 && u_mode < 1.35) {
+            // Smoke. Feather the silhouette and wrap the light so a puff
+            // reads as a soft cloud rather than a glassy ball.
+            vec3 n = normalize(v_normal);
+            vec3 v = normalize(u_camera - v_world);
+            vec3 l = normalize(u_light_dir);
+            float wrap = 0.65;
+            float ndotl = clamp((dot(n, l) + wrap) / (1.0 + wrap), 0.0, 1.0);
+            vec3 lit = mix(vec3(0.42, 0.48, 0.56), vec3(0.93, 0.94, 0.92), ndotl);
+            float dense = clamp(u_alpha * 1.4, 0.0, 1.0);
+            lit = mix(lit, lit * vec3(0.70, 0.74, 0.80), dense * 0.55);
+            color = lit;
+            float edge = smoothstep(0.0, 0.72, abs(dot(n, v)));
+            frag_alpha = u_alpha * edge;
         } else {
             color = albedo;
         }
@@ -127,7 +207,7 @@ void main() {
         float fog = smoothstep(58.0, 145.0, dist);
         color = mix(color, pow(u_fog_color, vec3(2.2)), fog);
     }
-    frag_color = vec4(pow(max(color, vec3(0.0)), vec3(1.0 / 2.2)), u_alpha);
+    frag_color = vec4(pow(max(color, vec3(0.0)), vec3(1.0 / 2.2)), frag_alpha);
 }
 "#;
 
@@ -300,7 +380,7 @@ impl Renderer {
         indices.copy_from(&mesh.indices);
         gl.buffer_data_with_array_buffer_view(Gl::ELEMENT_ARRAY_BUFFER, &indices, Gl::STATIC_DRAW);
 
-        let stride = 11 * 4;
+        let stride = 12 * 4;
         gl.enable_vertex_attrib_array(0);
         gl.vertex_attrib_pointer_with_i32(0, 3, Gl::FLOAT, false, stride, 0);
         gl.enable_vertex_attrib_array(1);
@@ -308,7 +388,7 @@ impl Renderer {
         gl.enable_vertex_attrib_array(2);
         gl.vertex_attrib_pointer_with_i32(2, 3, Gl::FLOAT, false, stride, 24);
         gl.enable_vertex_attrib_array(4);
-        gl.vertex_attrib_pointer_with_i32(4, 2, Gl::FLOAT, false, stride, 36);
+        gl.vertex_attrib_pointer_with_i32(4, 3, Gl::FLOAT, false, stride, 36);
         gl.bind_vertex_array(None);
 
         // Keep the buffers alive via the VAO; also stash them on the JS objects
@@ -451,7 +531,7 @@ impl Renderer {
         gl.blend_func(Gl::SRC_ALPHA, Gl::ONE_MINUS_SRC_ALPHA);
         gl.depth_mask(false);
         gl.uniform1f(Some(&self.color.alpha), alpha.clamp(0.0, 1.0));
-        self.draw_color(mesh, model, view_proj, 1.0);
+        self.draw_color(mesh, model, view_proj, 1.15);
         gl.uniform1f(Some(&self.color.alpha), 1.0);
         gl.depth_mask(true);
         gl.disable(Gl::BLEND);
