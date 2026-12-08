@@ -15,6 +15,13 @@ const RAIL_TOP: f32 = 0.30;
 /// Coach and locomotive body. About 1.85 times the gauge.
 pub const COACH_WIDTH: f32 = 1.25;
 pub const COACH_HALF: f32 = COACH_WIDTH * 0.5;
+/// Solebar, eaves, and the top of the door's lower panel. Figures are
+/// sized from these so a person reads correctly beside the stock.
+pub const COACH_BODY_BOTTOM: f32 = 0.59;
+pub const COACH_BODY_TOP: f32 = 1.51;
+pub const COACH_WINDOW_Y: f32 = 1.12;
+pub const COACH_WINDOW_HALF: f32 = 0.18;
+pub const COACH_SILL: f32 = COACH_WINDOW_Y - COACH_WINDOW_HALF;
 /// Goods wagons, a little narrower than the coaches.
 pub const WAGON_WIDTH: f32 = 1.15;
 pub const WAGON_HALF: f32 = WAGON_WIDTH * 0.5;
@@ -23,16 +30,16 @@ pub const BUFFER_HALF: f32 = 0.6 * GAUGE;
 /// Pre-widening platform height.
 pub const PLATFORM_TOP: f32 = 0.62;
 /// Coping clearance to a 1.25 coach, the same gap as before the tracks moved in.
-const PLATFORM_EDGE: f32 = 1.45;
+pub const PLATFORM_EDGE: f32 = 1.45;
 pub const PLATFORM_DEPTH: f32 = 5.1;
 /// Footbridge deck, the height from before the widening.
-const DECK_Y: f32 = 4.72;
+pub const DECK_Y: f32 = 4.72;
 /// Centres 1.8 apart. The six-foot is 1.12, about 1.65 times the gauge,
 /// and two 1.25 bodies pass with about 0.55 between them.
 pub const TRACK_SPACING: f32 = 1.8;
 pub const TRACK_Z: [f32; 2] = [TRACK_SPACING * 0.5, -TRACK_SPACING * 0.5];
 
-fn platform_inner_edge(track_z: f32) -> f32 {
+pub fn platform_inner_edge(track_z: f32) -> f32 {
     track_z + track_z.signum() * PLATFORM_EDGE
 }
 
@@ -482,15 +489,18 @@ fn add_flower(mesh: &mut MeshBuilder, rng: &mut Rng, x: f32, z: f32) {
 
 /// Along-track extent of the main platform, including the stair run at the
 /// end farthest from the usual camera.
-const STATION_X0: f32 = -15.2;
-const STATION_X1: f32 = 8.0;
+pub const STATION_X0: f32 = -15.2;
+pub const STATION_X1: f32 = 8.0;
 /// Canopy stops short of the footbridge so the stairs never enter the roof.
 const CANOPY_X0: f32 = -5.6;
 const CANOPY_X1: f32 = 6.4;
-const BRIDGE_X: f32 = -12.3;
-const LANDING_HALF_X: f32 = 1.15;
-const FLIGHT_STEPS: i32 = 9;
-const FLIGHT_RUN: f32 = 0.46;
+pub const BRIDGE_X: f32 = -12.3;
+pub const LANDING_HALF_X: f32 = 1.15;
+pub const FLIGHT_STEPS: i32 = 9;
+pub const FLIGHT_RUN: f32 = 0.46;
+/// Landing centres, measured outward from each track.
+pub const BRIDGE_LANDING: f32 = 3.55;
+pub const CANOPY_COLUMNS_X: [f32; 5] = [-4.4, -1.8, 0.8, 3.4, 5.6];
 /// An outer signal whose next post is most of a circuit away protects only
 /// this far. A starter's section ends at the next outer post, which is closer.
 const BLOCK_CLEAR: f32 = 68.0;
@@ -710,7 +720,7 @@ fn add_station(mesh: &mut MeshBuilder) {
     mesh.material = 0.0;
     let col_z = inner_z - 0.55;
     mesh.specular = 0.04;
-    for col_x in [-4.4_f32, -1.8, 0.8, 3.4, 5.6] {
+    for col_x in CANOPY_COLUMNS_X {
         mesh.add_cylinder(
             Vec3::new(col_x, platform_top, col_z),
             Vec3::new(col_x, canopy_y - 0.05, col_z),
@@ -931,8 +941,8 @@ fn add_footbridge(
     // Soffit clears a coach roof (2.6× gauge above the rail) with room to spare.
     let deck_y = DECK_Y;
     let half_w = 0.85;
-    let far_z = TRACK_Z[1] - 3.55;
-    let near_z = TRACK_Z[0] + 3.55;
+    let far_z = TRACK_Z[1] - BRIDGE_LANDING;
+    let near_z = TRACK_Z[0] + BRIDGE_LANDING;
     let tread = [0.68, 0.64, 0.58];
     let steps = FLIGHT_STEPS;
     let run = FLIGHT_RUN;
@@ -1081,7 +1091,7 @@ fn add_footbridge(
     );
     mesh.material = 0.0;
     let col_z = near_inner + 0.55;
-    for col_x in [-4.4_f32, -1.8, 0.8, 3.4, 5.6] {
+    for col_x in CANOPY_COLUMNS_X {
         mesh.add_cylinder(
             Vec3::new(col_x, platform_top, col_z),
             Vec3::new(col_x, canopy_y - 0.05, col_z),
@@ -2844,15 +2854,15 @@ struct TrainPalette {
 
 /// Carriage side with the two windows set back into the panel, not stuck on it.
 fn add_coach_body(mesh: &mut MeshBuilder, cx: f32, color: [f32; 3]) {
-    let y0 = 0.59;
-    let y1 = 1.51;
+    let y0 = COACH_BODY_BOTTOM;
+    let y1 = COACH_BODY_TOP;
     let x0 = cx - 1.325;
     let x1 = cx + 1.325;
     let outer = COACH_HALF;
     let recess = 0.025_f32;
-    let win_y = 1.12;
+    let win_y = COACH_WINDOW_Y;
     let win_hx = 0.23;
-    let win_hy = 0.18;
+    let win_hy = COACH_WINDOW_HALF;
     let openings = [cx - 0.65, cx + 0.55];
     let win_bot = win_y - win_hy;
     let win_top = win_y + win_hy;

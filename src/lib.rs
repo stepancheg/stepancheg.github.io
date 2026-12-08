@@ -5,6 +5,7 @@
 
 mod geom;
 mod gpu;
+mod people;
 mod scene;
 
 use std::cell::RefCell;
@@ -78,6 +79,14 @@ struct App {
     wheel: GpuMesh,
     puff: GpuMesh,
     lamp: GpuMesh,
+    crowd: GpuMesh,
+    fig_head: GpuMesh,
+    fig_torso: GpuMesh,
+    fig_arm: GpuMesh,
+    fig_leg: GpuMesh,
+    fig_skirt: GpuMesh,
+    fig_shoe: GpuMesh,
+    fig_hats: [GpuMesh; 4],
     nameboard: GpuMesh,
     name_tex: WebGlTexture,
     trains: Vec<Train>,
@@ -136,6 +145,20 @@ fn boot() -> Result<(), JsValue> {
     let mut lamp_builder = MeshBuilder::new();
     lamp_builder.add_smooth_ellipsoid(Vec3::ZERO, Vec3::ONE, [1.0, 1.0, 1.0]);
     let lamp = renderer.upload(&lamp_builder.finish())?;
+    let crowd = renderer.upload(&people::standing_mesh())?;
+    let parts = people::figure_parts();
+    let fig_head = renderer.upload(&parts.head)?;
+    let fig_torso = renderer.upload(&parts.torso)?;
+    let fig_arm = renderer.upload(&parts.arm)?;
+    let fig_leg = renderer.upload(&parts.leg)?;
+    let fig_skirt = renderer.upload(&parts.skirt)?;
+    let fig_shoe = renderer.upload(&parts.shoe)?;
+    let fig_hats = [
+        renderer.upload(&parts.hats[0])?,
+        renderer.upload(&parts.hats[1])?,
+        renderer.upload(&parts.hats[2])?,
+        renderer.upload(&parts.hats[3])?,
+    ];
     let mut trains = Vec::with_capacity(world.trains.len());
     for asset in &world.trains {
         trains.push(upload_train(&renderer, asset)?);
@@ -186,6 +209,14 @@ fn boot() -> Result<(), JsValue> {
         wheel,
         puff,
         lamp,
+        crowd,
+        fig_head,
+        fig_torso,
+        fig_arm,
+        fig_leg,
+        fig_skirt,
+        fig_shoe,
+        fig_hats,
         nameboard,
         name_tex,
         trains,
@@ -403,10 +434,82 @@ impl App {
             }
         }
 
+        self.draw_people(shadow, uniforms);
+
         if !shadow {
             self.draw_cumulus(uniforms);
             self.draw_smoke(uniforms);
             self.draw_signals(uniforms);
+        }
+    }
+
+    fn draw_people(&self, shadow: bool, uniforms: &FrameUniforms) {
+        if shadow {
+            self.renderer.draw_depth(&self.crowd, &uniforms.light_vp);
+        } else {
+            self.renderer
+                .draw_crowd(&self.crowd, &uniforms.view_proj, self.elapsed);
+        }
+        let joints = people::joints();
+        for index in 0..people::WALKER_COUNT {
+            let pose = people::walker_pose(index, self.elapsed);
+            let body = Mat4::from_translation(pose.feet + Vec3::Y * pose.bob)
+                * Mat4::from_rotation_y(pose.yaw)
+                * Mat4::from_scale(Vec3::splat(pose.scale));
+            let draw = |mesh: &GpuMesh, model: Mat4, tint: [f32; 3]| {
+                if shadow {
+                    let mvp = uniforms.light_vp * model;
+                    self.renderer.draw_depth(mesh, &mvp);
+                } else {
+                    self.renderer
+                        .draw_tinted(mesh, &model, &uniforms.view_proj, tint);
+                }
+            };
+            draw(
+                &self.fig_head,
+                body * Mat4::from_translation(joints.head) * Mat4::from_rotation_y(pose.head_yaw),
+                pose.skin,
+            );
+            draw(
+                &self.fig_torso,
+                body * Mat4::from_translation(joints.hip),
+                pose.coat,
+            );
+            for (shoulder, angle) in [
+                (joints.shoulder_l, pose.arm_l),
+                (joints.shoulder_r, pose.arm_r),
+            ] {
+                draw(
+                    &self.fig_arm,
+                    body * Mat4::from_translation(shoulder) * Mat4::from_rotation_x(angle),
+                    pose.coat,
+                );
+            }
+            if pose.skirt {
+                draw(
+                    &self.fig_skirt,
+                    body * Mat4::from_translation(joints.hip),
+                    pose.coat,
+                );
+            } else {
+                for (hip, angle) in [(joints.hip_l, pose.leg_l), (joints.hip_r, pose.leg_r)] {
+                    let leg = body * Mat4::from_translation(hip) * Mat4::from_rotation_x(angle);
+                    draw(&self.fig_leg, leg, pose.trouser);
+                    draw(
+                        &self.fig_shoe,
+                        leg * Mat4::from_translation(Vec3::new(0.0, -joints.leg_len, 0.0)),
+                        pose.shoe,
+                    );
+                }
+            }
+            if pose.hat > 0 {
+                draw(
+                    &self.fig_hats[(pose.hat - 1) as usize],
+                    body * Mat4::from_translation(joints.hat)
+                        * Mat4::from_rotation_y(pose.head_yaw),
+                    pose.hat_color,
+                );
+            }
         }
     }
 

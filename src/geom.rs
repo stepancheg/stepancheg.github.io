@@ -370,6 +370,126 @@ impl MeshBuilder {
         }
     }
 
+    /// Truncated cone. Side normals are shared around each ring.
+    pub fn add_smooth_frustum(
+        &mut self,
+        bottom: Vec3,
+        top: Vec3,
+        radius_bottom: f32,
+        radius_top: f32,
+        sides: u32,
+        color: [f32; 3],
+    ) {
+        let axis = top - bottom;
+        let height = axis.length();
+        if height < 1e-5 || radius_bottom <= 0.0 || radius_top <= 0.0 {
+            return;
+        }
+        let dir = axis / height;
+        let helper = if dir.y.abs() > 0.85 { Vec3::X } else { Vec3::Y };
+        let tangent = dir.cross(helper).normalize();
+        let bitangent = dir.cross(tangent).normalize();
+        let sides = sides.max(3);
+        let slope = radius_bottom - radius_top;
+        let mut bot = Vec::with_capacity(sides as usize);
+        let mut crown = Vec::with_capacity(sides as usize);
+        for i in 0..sides {
+            let theta = i as f32 / sides as f32 * std::f32::consts::TAU;
+            let radial = tangent * theta.cos() + bitangent * theta.sin();
+            let normal = (radial * height + dir * slope).normalize();
+            bot.push(self.push(bottom + radial * radius_bottom, normal, color));
+            crown.push(self.push(top + radial * radius_top, normal, color));
+        }
+        let mid = (bottom + top) * 0.5;
+        for i in 0..sides as usize {
+            let j = (i + 1) % sides as usize;
+            self.add_indexed_tri(bot[i], bot[j], crown[j], mid);
+            self.add_indexed_tri(bot[i], crown[j], crown[i], mid);
+        }
+        let bc = self.push(bottom, -dir, color);
+        let tc = self.push(top, dir, color);
+        for i in 0..sides as usize {
+            let j = (i + 1) % sides as usize;
+            self.add_indexed_tri(bc, bot[j], bot[i], mid);
+            self.add_indexed_tri(tc, crown[i], crown[j], mid);
+        }
+    }
+
+    /// Capsule from `start` to `end`, including the rounded caps. `start` and
+    /// `end` are the centres of the hemispheres.
+    pub fn add_smooth_capsule(&mut self, start: Vec3, end: Vec3, radius: f32, color: [f32; 3]) {
+        let axis = end - start;
+        let span = axis.length();
+        if span < 1e-4 || radius <= 1e-4 {
+            return;
+        }
+        let dir = axis / span;
+        let helper = if dir.y.abs() > 0.85 { Vec3::X } else { Vec3::Y };
+        let u = dir.cross(helper).normalize();
+        let v = dir.cross(u).normalize();
+        let sides = 10u32;
+        let hemi = 3i32;
+        let mut rings: Vec<Vec<u32>> = Vec::new();
+        for i in 1..=hemi {
+            let phi = std::f32::consts::PI
+                - (i as f32 / hemi as f32) * std::f32::consts::FRAC_PI_2;
+            rings.push(self.capsule_ring(start, dir, u, v, radius, phi, sides, color));
+        }
+        for i in 0..hemi {
+            let phi = std::f32::consts::FRAC_PI_2
+                - (i as f32 / hemi as f32) * std::f32::consts::FRAC_PI_2;
+            rings.push(self.capsule_ring(end, dir, u, v, radius, phi, sides, color));
+        }
+        let interior = (start + end) * 0.5;
+        let start_tip = self.push(start - dir * radius, -dir, color);
+        let end_tip = self.push(end + dir * radius, dir, color);
+        let n = sides as usize;
+        let last_i = rings.len() - 1;
+        for j in 0..n {
+            let j1 = (j + 1) % n;
+            let a = rings[0][j];
+            let b = rings[0][j1];
+            let c = rings[last_i][j];
+            let d = rings[last_i][j1];
+            self.add_indexed_tri(start_tip, a, b, interior);
+            self.add_indexed_tri(end_tip, d, c, interior);
+        }
+        for band in 0..rings.len() - 1 {
+            for j in 0..n {
+                let j1 = (j + 1) % n;
+                let a = rings[band][j];
+                let b = rings[band][j1];
+                let c = rings[band + 1][j];
+                let d = rings[band + 1][j1];
+                self.add_indexed_tri(a, b, d, interior);
+                self.add_indexed_tri(a, d, c, interior);
+            }
+        }
+    }
+
+    fn capsule_ring(
+        &mut self,
+        center: Vec3,
+        dir: Vec3,
+        u: Vec3,
+        v: Vec3,
+        radius: f32,
+        phi: f32,
+        sides: u32,
+        color: [f32; 3],
+    ) -> Vec<u32> {
+        let along = phi.cos() * radius;
+        let radial = phi.sin() * radius;
+        let mut ring = Vec::with_capacity(sides as usize);
+        for i in 0..sides {
+            let theta = i as f32 / sides as f32 * std::f32::consts::TAU;
+            let side = u * theta.cos() + v * theta.sin();
+            let normal = (dir * phi.cos() + side * phi.sin()).normalize();
+            ring.push(self.push(center + dir * along + side * radial, normal, color));
+        }
+        ring
+    }
+
     /// Cone whose side normals are shared around the circumference, so the
     /// shading turns smoothly instead of showing a flat facet per side.
     pub fn add_smooth_cone(

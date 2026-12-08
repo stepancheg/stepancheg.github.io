@@ -24,6 +24,8 @@ uniform mat4 u_mvp;
 uniform mat4 u_model;
 uniform mat4 u_light_vp;
 uniform mat3 u_normal_mat;
+uniform float u_pose;
+uniform float u_sway;
 
 out vec3 v_normal;
 out vec3 v_color;
@@ -33,14 +35,25 @@ out vec2 v_uv;
 out vec3 v_material;
 
 void main() {
-    vec4 world = u_model * vec4(a_pos, 1.0);
+    vec3 pos = a_pos;
+    // Standing crowd only. A slow sway and a smaller head turn, both
+    // periodic on the 360 s clock so the fold does not pop.
+    if (u_sway > 0.5) {
+        float phase = u_pose * 2.5132742 + a_pos.x * 2.2 + a_pos.z * 1.4;
+        float above = clamp((a_pos.y - 0.62) / 0.52, 0.0, 1.0);
+        float crown = smoothstep(0.58, 1.0, above);
+        float turn = sin(u_pose * 1.0471976 + a_pos.x * 1.7);
+        pos.x += sin(phase) * 0.014 * above + turn * 0.018 * crown;
+        pos.z += turn * 0.01 * crown;
+    }
+    vec4 world = u_model * vec4(pos, 1.0);
     v_world = world.xyz;
     v_normal = u_normal_mat * a_normal;
     v_color = a_color;
     v_uv = a_uv;
     v_material = a_material;
     v_shadow_clip = u_light_vp * world;
-    gl_Position = u_mvp * vec4(a_pos, 1.0);
+    gl_Position = u_mvp * vec4(pos, 1.0);
 }
 "#;
 
@@ -444,6 +457,7 @@ void main() {
             if (u_use_tex > 0.5) {
                 base = pow(texture(u_albedo, v_uv).rgb, vec3(2.2));
             }
+            base *= pow(clamp(u_tint, vec3(0.0), vec3(1.0)), vec3(2.2));
             color = base * (ambient + sun);
             vec3 view = normalize(u_camera - v_world);
             float spec = pow(max(dot(n, normalize(l + view)), 0.0), 22.0) * gloss * vis;
@@ -523,6 +537,8 @@ struct ColorProgram {
     albedo: WebGlUniformLocation,
     use_tex: WebGlUniformLocation,
     time: WebGlUniformLocation,
+    pose: WebGlUniformLocation,
+    sway: WebGlUniformLocation,
 }
 
 pub struct Renderer {
@@ -565,6 +581,8 @@ impl Renderer {
             albedo: loc(&gl, &color_program, "u_albedo")?,
             use_tex: loc(&gl, &color_program, "u_use_tex")?,
             time: loc(&gl, &color_program, "u_time")?,
+            pose: loc(&gl, &color_program, "u_pose")?,
+            sway: loc(&gl, &color_program, "u_sway")?,
             program: color_program,
         };
         gl.uniform1i(Some(&color.albedo), 1);
@@ -742,6 +760,8 @@ impl Renderer {
         gl.uniform3f(Some(&self.color.tint), 1.0, 1.0, 1.0);
         gl.uniform1f(Some(&self.color.alpha), 1.0);
         gl.uniform1f(Some(&self.color.time), uniforms.cirrus_time);
+        gl.uniform1f(Some(&self.color.pose), 0.0);
+        gl.uniform1f(Some(&self.color.sway), 0.0);
         gl.active_texture(Gl::TEXTURE0);
         gl.bind_texture(Gl::TEXTURE_2D, Some(&self.shadow_tex));
     }
@@ -795,6 +815,29 @@ impl Renderer {
         self.draw_color(mesh, model, view_proj, 1.42);
         gl.depth_mask(true);
         gl.disable(Gl::BLEND);
+    }
+
+    /// One tinted rigid part. `tint` is sRGB; white leaves the vertex colour.
+    pub fn draw_tinted(
+        &self,
+        mesh: &GpuMesh,
+        model: &Mat4,
+        view_proj: &Mat4,
+        tint: [f32; 3],
+    ) {
+        let gl = &self.gl;
+        gl.uniform3f(Some(&self.color.tint), tint[0], tint[1], tint[2]);
+        self.draw_color(mesh, model, view_proj, 0.0);
+        gl.uniform3f(Some(&self.color.tint), 1.0, 1.0, 1.0);
+    }
+
+    /// The baked standing crowd, with the idle sway enabled for this draw.
+    pub fn draw_crowd(&self, mesh: &GpuMesh, view_proj: &Mat4, pose_time: f32) {
+        let gl = &self.gl;
+        gl.uniform1f(Some(&self.color.sway), 1.0);
+        gl.uniform1f(Some(&self.color.pose), pose_time);
+        self.draw_color(mesh, &Mat4::IDENTITY, view_proj, 0.0);
+        gl.uniform1f(Some(&self.color.sway), 0.0);
     }
 
     pub fn draw_color(&self, mesh: &GpuMesh, model: &Mat4, view_proj: &Mat4, mode: f32) {
