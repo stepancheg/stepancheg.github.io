@@ -613,28 +613,33 @@ fn straight(origin: Vec3, dir: Vec3, length: f32, period: f32) -> Route {
 fn footbridge() -> Route {
     let near_z = TRACK_Z[0] + BRIDGE_LANDING;
     let far_z = TRACK_Z[1] - BRIDGE_LANDING;
-    let top = BRIDGE_X + LANDING_HALF_X + FLIGHT_RUN * 0.5;
-    let start = top + (FLIGHT_STEPS - 1) as f32 * FLIGHT_RUN;
-    let deck = DECK_Y + 0.06;
-    let flight = |z: f32, up: bool| {
-        if up {
-            vec![
-                Vec3::new(start, PLATFORM_TOP, z),
-                Vec3::new(top, DECK_Y, z),
-                Vec3::new(BRIDGE_X, deck, z),
-            ]
-        } else {
-            vec![
-                Vec3::new(BRIDGE_X, deck, z),
-                Vec3::new(top, DECK_Y, z),
-                Vec3::new(start, PLATFORM_TOP, z),
-            ]
-        }
-    };
-    let mut points = flight(near_z, true);
-    points.extend(flight(far_z, false));
-    // 90 s divides the cycle and keeps the climb near the new walking speed.
-    route(points, 90.0)
+    let mut points = stair_flight(near_z, true);
+    points.extend(stair_flight(far_z, false));
+    // 72 s divides the cycle and keeps this longer climb near walking speed.
+    route(points, 72.0)
+}
+
+/// Tread centres, flat on each step, so a walker neither floats above the
+/// going nor sinks into the riser.
+fn stair_flight(z: f32, going_up: bool) -> Vec<Vec3> {
+    let n = FLIGHT_STEPS - 1;
+    let walk = DECK_Y + 0.06;
+    let rise = (walk - PLATFORM_TOP) / n as f32;
+    let run = FLIGHT_RUN;
+    let top_x = BRIDGE_X + LANDING_HALF_X + run * 0.5;
+    let start_x = top_x + n as f32 * run;
+    let mut points = vec![Vec3::new(start_x, PLATFORM_TOP, z)];
+    for i in 1..n {
+        let y = PLATFORM_TOP + i as f32 * rise;
+        let center = start_x - i as f32 * run;
+        points.push(Vec3::new(center + run * 0.40, y, z));
+        points.push(Vec3::new(center - run * 0.40, y, z));
+    }
+    points.push(Vec3::new(BRIDGE_X, walk, z));
+    if !going_up {
+        points.reverse();
+    }
+    points
 }
 
 fn route(points: Vec<Vec3>, period: f32) -> Route {
@@ -827,10 +832,26 @@ mod tests {
         );
         assert!(FIGURE_HEIGHT < STATION_DOOR_HEIGHT - 0.45, "under the station door");
         assert!(FIGURE_HEIGHT < 2.55 - 0.8, "under the canopy");
-        let rise = (DECK_Y - PLATFORM_TOP) / (FLIGHT_STEPS as f32 - 1.0);
-        // The flight was built for the toy bridge, so a riser is most of a
-        // thigh rather than a mid-shin. People follow the doors, not that step.
-        assert!(rise / FIGURE_HEIGHT > 0.5, "riser {rise} vs height {FIGURE_HEIGHT}");
+        let rise = (DECK_Y + 0.06 - PLATFORM_TOP) / (FLIGHT_STEPS as f32 - 1.0);
+        let fraction = rise / FIGURE_HEIGHT;
+        assert!(
+            (0.10..0.12).contains(&rise),
+            "riser {rise} should sit around a sixth of a person"
+        );
+        assert!(
+            (0.15..0.20).contains(&FLIGHT_RUN),
+            "tread {}",
+            FLIGHT_RUN
+        );
+        let pitch = rise.atan2(FLIGHT_RUN).to_degrees();
+        assert!(
+            (30.0..38.0).contains(&pitch),
+            "stair pitch {pitch}°"
+        );
+        assert!(
+            (1.0 / 8.0..1.0 / 6.0).contains(&fraction) || (fraction - 1.0 / 7.0).abs() < 0.03,
+            "riser is {fraction} of a person"
+        );
         let metres = FIGURE_HEIGHT / WALK_SPEED * 1.4;
         assert!((metres - 1.70).abs() < 1e-3);
     }

@@ -32,8 +32,9 @@ pub const PLATFORM_TOP: f32 = 0.62;
 /// Coping clearance to a 1.25 coach, the same gap as before the tracks moved in.
 pub const PLATFORM_EDGE: f32 = 1.45;
 pub const PLATFORM_DEPTH: f32 = 5.1;
-/// Footbridge deck, the height from before the widening.
-pub const DECK_Y: f32 = 4.72;
+/// Footbridge deck centre. The slab is 0.12 thick, so the soffit is 0.06
+/// below this and clears the chimney (1.72) by about 0.74.
+pub const DECK_Y: f32 = 2.52;
 /// Centres 1.8 apart. The six-foot is 1.12, about 1.65 times the gauge,
 /// and two 1.25 bodies pass with about 0.55 between them.
 pub const TRACK_SPACING: f32 = 1.8;
@@ -541,8 +542,11 @@ const CANOPY_X0: f32 = -5.6;
 const CANOPY_X1: f32 = 6.4;
 pub const BRIDGE_X: f32 = -12.3;
 pub const LANDING_HALF_X: f32 = 1.15;
-pub const FLIGHT_STEPS: i32 = 9;
-pub const FLIGHT_RUN: f32 = 0.46;
+/// 18 risers. The walking surface is the top of the deck slab, 0.06 above
+/// `DECK_Y`, so each riser is (2.58 − 0.62) / 18 ≈ 0.109.
+pub const FLIGHT_STEPS: i32 = 19;
+/// Going. With the riser above, the pitch is about 33°.
+pub const FLIGHT_RUN: f32 = 0.170;
 /// Landing centres, measured outward from each track.
 pub const BRIDGE_LANDING: f32 = 3.55;
 pub const CANOPY_COLUMNS_X: [f32; 5] = [-4.4, -1.8, 0.8, 3.4, 5.6];
@@ -1587,7 +1591,7 @@ fn add_footbridge(
 ) {
     // The span and both flights sit past the -X end of the canopy, on
     // landings of their own, so nothing passes through the roof.
-    // Soffit clears a coach roof (2.6× gauge above the rail) with room to spare.
+    // Soffit is deck_y − 0.06, about 0.74 above the chimney.
     let deck_y = DECK_Y;
     let half_w = 0.85;
     let far_z = TRACK_Z[1] - BRIDGE_LANDING;
@@ -1595,7 +1599,8 @@ fn add_footbridge(
     let tread = [0.68, 0.64, 0.58];
     let steps = FLIGHT_STEPS;
     let run = FLIGHT_RUN;
-    let rise = (deck_y - PLATFORM_TOP) / (steps - 1) as f32;
+    let walk = deck_y + 0.06;
+    let rise = (walk - PLATFORM_TOP) / (steps - 1) as f32;
 
     // Landings at each end. Flights meet the outer (+X) face and stop there,
     // so treads, rails and the span do not occupy the same space.
@@ -1705,7 +1710,7 @@ fn add_footbridge(
                 iron,
             );
             let x = start_x - mid_step * run;
-            let y_top = platform_top + mid_step * rise + 0.05;
+            let y_top = platform_top + mid_step * rise - 0.04;
             add_brick_pier(mesh, x, z, platform_top, y_top, brick, cap, iron);
         }
     }
@@ -1898,17 +1903,19 @@ fn add_railed_flight(
     let dir = direction.normalize();
     let side = dir.cross(Vec3::Y).normalize();
     let half = width * 0.5;
-    // Step 0 sits on the platform deck and flickers against it. The flight
-    // still starts there for the railings; only the coplanar tread is omitted.
-    for step in 1..steps {
+    // Step 0 is the platform and the last riser lands on the deck slab,
+    // so neither of those treads is drawn. The rails still run the full climb.
+    for step in 1..steps - 1 {
         let top = start.y + step as f32 * rise;
         let at = start + dir * (step as f32 * run);
+        // A thin tread, so the riser face stays visible at this small rise.
+        // The top of the box is `top`, which is where a foot lands.
         mesh.add_box(
-            Vec3::new(at.x, top - 0.05, at.z),
+            Vec3::new(at.x, top - 0.016, at.z),
             if dir.x.abs() > 0.5 {
-                Vec3::new(run * 0.96, 0.1, width)
+                Vec3::new(run * 0.92, 0.032, width)
             } else {
-                Vec3::new(width, 0.1, run * 0.96)
+                Vec3::new(width, 0.032, run * 0.92)
             },
             tread,
         );
@@ -1916,23 +1923,25 @@ fn add_railed_flight(
     let top = start + dir * ((steps - 1) as f32 * run) + Vec3::Y * ((steps - 1) as f32 * rise);
     for sign in [-1.0_f32, 1.0] {
         let offset = side * (half - 0.04) * sign;
+        // Stringer just under the nosings, handrail at about hand height
+        // for a 0.78 figure standing on the step.
         add_beam(
             mesh,
-            start + offset + Vec3::Y * 0.15,
-            top + offset + Vec3::Y * 0.15,
-            0.035,
+            start + offset - Vec3::Y * 0.02,
+            top + offset - Vec3::Y * 0.02,
+            0.04,
             iron,
         );
         add_beam(
             mesh,
-            start + offset + Vec3::Y * 0.95,
-            top + offset + Vec3::Y * 0.95,
-            0.04,
+            start + offset + Vec3::Y * 0.52,
+            top + offset + Vec3::Y * 0.52,
+            0.032,
             iron,
         );
         for step in (0..steps).step_by(2) {
             let at = start + dir * (step as f32 * run) + Vec3::Y * (step as f32 * rise);
-            mesh.add_cylinder(at + offset, at + offset + Vec3::Y * 0.95, 0.03, 5, iron);
+            mesh.add_cylinder(at + offset, at + offset + Vec3::Y * 0.52, 0.028, 8, iron);
         }
     }
 }
@@ -4475,6 +4484,12 @@ mod tests {
         let flight_min_x = BRIDGE_X - LANDING_HALF_X;
         assert!(flight_min_x > STATION_X0);
         assert!(flight_max_x < STATION_X1);
+        let soffit = DECK_Y - 0.06;
+        assert!(
+            soffit > LOCO_CHIMNEY.y + 0.55,
+            "soffit {soffit} should clear the chimney {}",
+            LOCO_CHIMNEY.y
+        );
     }
 
     #[test]
