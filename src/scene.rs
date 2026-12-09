@@ -806,22 +806,81 @@ fn add_sash_opening(
     glass.specular = 0.0;
 }
 
-/// Where the booking-office board sits, facing the forecourt.
-pub struct BookingBoard {
+/// A lettered board. `normal` points out of the lettered face, `right` runs
+/// along the text toward the viewer's right.
+#[derive(Clone, Copy)]
+pub struct SignBoard {
     pub center: Vec3,
-    pub face: f32,
+    pub normal: Vec3,
+    pub right: Vec3,
     pub width: f32,
     pub height: f32,
 }
 
-pub fn booking_board() -> BookingBoard {
+/// Station name over the forecourt entrance, above the porch cornice.
+pub fn entrance_board() -> SignBoard {
     let m = station_metrics();
-    BookingBoard {
-        center: Vec3::new(m.door_x, m.floor_y + 2.56, m.back_z - 0.98),
-        face: -1.0,
-        width: 2.15,
-        height: 0.36,
+    SignBoard {
+        center: Vec3::new(m.door_x, m.floor_y + 2.68, m.back_z - 0.98),
+        normal: Vec3::new(0.0, 0.0, -1.0),
+        right: Vec3::new(-1.0, 0.0, 0.0),
+        width: 2.36,
+        height: 0.52,
     }
+}
+
+/// Booking-office fascia over the ticket window, and the way out to the trains.
+pub fn hall_signs() -> [SignBoard; 2] {
+    let m = station_metrics();
+    let y0 = m.floor_y;
+    let counter = Vec3::new(m.door_x + 1.35, y0 + 0.52, m.bz);
+    // The window frame's outer face is 0.21 toward the hall from the counter centre.
+    let window_face_x = counter.x - 0.21;
+    let window_top = counter.y + 0.895;
+    let inset = 0.20;
+    let lining = 0.04;
+    let room_face_z = m.front_z - inset - lining * 0.5;
+    [
+        SignBoard {
+            center: Vec3::new(window_face_x - 0.04, window_top + 0.15, counter.z),
+            normal: Vec3::new(-1.0, 0.0, 0.0),
+            right: Vec3::Z,
+            width: 0.88,
+            height: 0.16,
+        },
+        SignBoard {
+            center: Vec3::new(m.door_x, y0 + 1.70 + 0.16, room_face_z - 0.04),
+            normal: Vec3::new(0.0, 0.0, -1.0),
+            right: Vec3::new(-1.0, 0.0, 0.0),
+            width: 1.16,
+            height: 0.14,
+        },
+    ]
+}
+
+fn add_framed_sign(mesh: &mut MeshBuilder, board: &SignBoard) {
+    let normal = board.normal.normalize();
+    let right = board.right.normalize();
+    let green = [31.0 / 255.0, 94.0 / 255.0, 58.0 / 255.0];
+    let cream = [0.93, 0.90, 0.82];
+    let depth = 0.04;
+    // Moulding sits a little behind the panel, so the two faces do not meet.
+    mesh.add_oriented_box(
+        board.center - normal * 0.010,
+        right,
+        Vec3::Y,
+        normal,
+        Vec3::new(board.width + 0.06, board.height + 0.06, depth),
+        cream,
+    );
+    mesh.add_oriented_box(
+        board.center,
+        right,
+        Vec3::Y,
+        normal,
+        Vec3::new(board.width, board.height, depth),
+        green,
+    );
 }
 
 fn add_station_shell(
@@ -1057,12 +1116,8 @@ fn add_station_shell(
         Vec3::new(2.5, 0.16, 0.70),
         stone,
     );
-    // Sits just above and in front of the cornice, not in the same plane.
-    mesh.add_box(
-        Vec3::new(m.door_x, y0 + 2.56, m.back_z - 0.98),
-        Vec3::new(2.2, 0.32, 0.05),
-        [0.12, 0.28, 0.20],
-    );
+    // Name board, just above and in front of the cornice.
+    add_framed_sign(mesh, &entrance_board());
     // A few iron columns under the cornice, the small porte-cochere.
     mesh.specular = 0.08;
     for sx in [-0.85_f32, 0.85] {
@@ -1240,6 +1295,9 @@ fn add_booking_hall(
         Vec3::new(0.02, 0.38, 0.52),
         [0.16, 0.20, 0.22],
     );
+    for board in hall_signs() {
+        add_framed_sign(mesh, &board);
+    }
     // Bench along the other side.
     add_bench(
         mesh,
@@ -4301,6 +4359,28 @@ mod tests {
         // One board on each side of the railway, clear of the rails.
         assert!(faces[0].center.z < TRACK_Z[1] - 1.0);
         assert!(faces[1].center.z > TRACK_Z[0] + 1.0);
+    }
+
+    #[test]
+    fn station_signs_face_the_reader_and_clear_the_walls() {
+        let entrance = entrance_board();
+        assert!(entrance.normal.z < -0.5, "the name board faces the forecourt");
+        assert!(entrance.right.cross(Vec3::Y).dot(entrance.normal) > 0.5);
+        assert!(entrance.width / entrance.height > 4.0);
+        let hall = hall_signs();
+        assert!(hall[0].normal.x < -0.5, "booking office faces into the hall");
+        assert!(
+            hall[0].right.cross(Vec3::Y).dot(hall[0].normal) > 0.0,
+            "booking office reads left to right"
+        );
+        assert!(hall[1].normal.z < -0.5, "the trains sign faces into the hall");
+        // The lettered quad sits 0.028 proud of the panel centre, clear of the moulding.
+        for board in [entrance, hall[0], hall[1]] {
+            let panel_face = board.center + board.normal * 0.02;
+            let letters = board.center + board.normal * 0.028;
+            let gap = (letters - panel_face).dot(board.normal);
+            assert!(gap > 0.005 && gap < 0.02, "letter gap {gap}");
+        }
     }
 
     #[test]

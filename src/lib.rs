@@ -95,8 +95,9 @@ struct App {
     fig_hats: [GpuMesh; 4],
     nameboard: GpuMesh,
     name_tex: WebGlTexture,
-    booking_board: GpuMesh,
-    booking_tex: WebGlTexture,
+    entrance: GpuMesh,
+    entrance_tex: WebGlTexture,
+    hall_signs: [(GpuMesh, WebGlTexture); 2],
     trains: Vec<Train>,
     traffic: Traffic,
     input: Rc<RefCell<Input>>,
@@ -207,8 +208,19 @@ fn boot() -> Result<(), JsValue> {
     html.style().set_property("cursor", "grab")?;
     let nameboard = nameboard_mesh(&renderer)?;
     let name_tex = renderer.upload_canvas_texture(&bake_nameboard()?)?;
-    let booking_board = booking_board_mesh(&renderer)?;
-    let booking_tex = renderer.upload_canvas_texture(&bake_booking_board()?)?;
+    let entrance = sign_mesh(&renderer, &[scene::entrance_board()])?;
+    let entrance_tex = renderer.upload_canvas_texture(&bake_entrance()?)?;
+    let hall = scene::hall_signs();
+    let hall_signs = [
+        (
+            sign_mesh(&renderer, &[hall[0].clone()])?,
+            renderer.upload_canvas_texture(&bake_hall_sign("BOOKING OFFICE", 1024, 186)?)?,
+        ),
+        (
+            sign_mesh(&renderer, &[hall[1].clone()])?,
+            renderer.upload_canvas_texture(&bake_hall_sign("TO THE TRAINS", 1024, 124)?)?,
+        ),
+    ];
 
     // Integrate from the start of this cycle so smoke, freight, and signals
     // already match the clock on the first frame.
@@ -241,8 +253,9 @@ fn boot() -> Result<(), JsValue> {
         fig_hats,
         nameboard,
         name_tex,
-        booking_board,
-        booking_tex,
+        entrance,
+        entrance_tex,
+        hall_signs,
         trains,
         traffic,
         input,
@@ -419,11 +432,11 @@ impl App {
         if !shadow {
             self.renderer
                 .draw_textured(&self.nameboard, &self.name_tex, &uniforms.view_proj);
-            self.renderer.draw_textured(
-                &self.booking_board,
-                &self.booking_tex,
-                &uniforms.view_proj,
-            );
+            self.renderer
+                .draw_textured(&self.entrance, &self.entrance_tex, &uniforms.view_proj);
+            for (mesh, tex) in &self.hall_signs {
+                self.renderer.draw_textured(mesh, tex, &uniforms.view_proj);
+            }
         }
 
         for train in &self.trains {
@@ -925,50 +938,113 @@ fn bind_ios_gestures() -> Result<(), JsValue> {
     Ok(())
 }
 
-fn bake_booking_board() -> Result<HtmlCanvasElement, JsValue> {
+const SIGN_GREEN: &str = "#1F5E3A";
+const SIGN_CREAM: &str = "#F7F6F2";
+const SIGN_FONT: &str = "\"Gill Sans\", \"Gill Sans MT\", Calibri, \"Helvetica Neue\", Arial, sans-serif";
+
+fn new_canvas(width: u32, height: u32) -> Result<(HtmlCanvasElement, CanvasRenderingContext2d), JsValue> {
     let document = web_sys::window()
         .and_then(|window| window.document())
         .ok_or_else(|| JsValue::from_str("no document"))?;
     let canvas: HtmlCanvasElement = document.create_element("canvas")?.dyn_into()?;
-    canvas.set_width(1024);
-    canvas.set_height(192);
+    canvas.set_width(width);
+    canvas.set_height(height);
     let ctx: CanvasRenderingContext2d = canvas
         .get_context("2d")?
         .ok_or_else(|| JsValue::from_str("no 2d context"))?
         .dyn_into()?;
-    ctx.set_fill_style_str("#F4F1E6");
-    ctx.fill_rect(0.0, 0.0, 1024.0, 192.0);
-    ctx.set_fill_style_str("#1F5E3A");
-    ctx.fill_rect(10.0, 10.0, 1004.0, 172.0);
-    ctx.set_font("bold 78px \"Gill Sans\", \"Gill Sans MT\", Calibri, Arial, sans-serif");
-    ctx.set_fill_style_str("#F7F6F2");
+    Ok((canvas, ctx))
+}
+
+/// Grotesque capitals, cream on Southern green. A stroke under the fill keeps
+/// the strokes fat enough that the mip chain does not break them into moiré.
+fn paint_capitals(ctx: &CanvasRenderingContext2d, text: &str, x: f64, y: f64, font_px: i32) -> Result<(), JsValue> {
+    ctx.set_font(&format!("bold {font_px}px {SIGN_FONT}"));
+    ctx.set_fill_style_str(SIGN_CREAM);
+    ctx.set_stroke_style_str(SIGN_CREAM);
+    ctx.set_line_width(font_px as f64 * 0.045);
     ctx.set_text_align("center");
     ctx.set_text_baseline("middle");
-    ctx.fill_text("BOOKING OFFICE", 512.0, 96.0)?;
+    ctx.stroke_text(text, x, y)?;
+    ctx.fill_text(text, x, y)?;
+    Ok(())
+}
+
+fn bake_entrance() -> Result<HtmlCanvasElement, JsValue> {
+    let board = scene::entrance_board();
+    let width = 2048u32;
+    let height = ((width as f32) * board.height / board.width).round() as u32;
+    let (canvas, ctx) = new_canvas(width, height)?;
+    let w = width as f64;
+    let h = height as f64;
+    ctx.set_fill_style_str(SIGN_GREEN);
+    ctx.fill_rect(0.0, 0.0, w, h);
+    let _ = js_sys::Reflect::set(
+        ctx.as_ref(),
+        &JsValue::from_str("letterSpacing"),
+        &JsValue::from_str("0.08em"),
+    );
+    paint_capitals(&ctx, "BARNES STATION", w * 0.5, h * 0.38, (h * 0.34) as i32)?;
+    let _ = js_sys::Reflect::set(
+        ctx.as_ref(),
+        &JsValue::from_str("letterSpacing"),
+        &JsValue::from_str("0.16em"),
+    );
+    paint_capitals(
+        &ctx,
+        "SOUTHERN RAILWAY",
+        w * 0.5,
+        h * 0.74,
+        (h * 0.16) as i32,
+    )?;
     Ok(canvas)
 }
 
-fn booking_board_mesh(renderer: &Renderer) -> Result<GpuMesh, JsValue> {
-    let board = scene::booking_board();
-    let normal = Vec3::new(0.0, 0.0, board.face);
-    let right = Vec3::X;
-    let center = board.center + normal * 0.04;
-    let hw = board.width * 0.5;
-    let hh = board.height * 0.5;
-    let corners = [
-        (center - right * hw - Vec3::Y * hh, 0.0_f32, 0.0_f32),
-        (center + right * hw - Vec3::Y * hh, 1.0, 0.0),
-        (center + right * hw + Vec3::Y * hh, 1.0, 1.0),
-        (center - right * hw + Vec3::Y * hh, 0.0, 1.0),
-    ];
+fn bake_hall_sign(text: &str, width: u32, height: u32) -> Result<HtmlCanvasElement, JsValue> {
+    let (canvas, ctx) = new_canvas(width, height)?;
+    let w = width as f64;
+    let h = height as f64;
+    ctx.set_fill_style_str(SIGN_GREEN);
+    ctx.fill_rect(0.0, 0.0, w, h);
+    let _ = js_sys::Reflect::set(
+        ctx.as_ref(),
+        &JsValue::from_str("letterSpacing"),
+        &JsValue::from_str("0.10em"),
+    );
+    paint_capitals(&ctx, text, w * 0.5, h * 0.52, (h * 0.46) as i32)?;
+    Ok(canvas)
+}
+
+fn sign_mesh(renderer: &Renderer, boards: &[scene::SignBoard]) -> Result<GpuMesh, JsValue> {
     let mut vertices = Vec::new();
-    for (point, u, v) in corners {
-        vertices.extend_from_slice(&[
-            point.x, point.y, point.z, normal.x, normal.y, normal.z, u, v,
-        ]);
+    let mut indices = Vec::new();
+    for board in boards {
+        let normal = board.normal.normalize();
+        let right = board.right.normalize();
+        // Just clear of the green panel, which is 0.02 thick on this side.
+        let center = board.center + normal * 0.028;
+        let hw = board.width * 0.5;
+        let hh = board.height * 0.5;
+        let corners = [
+            (center - right * hw - Vec3::Y * hh, 0.0_f32, 0.0_f32),
+            (center + right * hw - Vec3::Y * hh, 1.0, 0.0),
+            (center + right * hw + Vec3::Y * hh, 1.0, 1.0),
+            (center - right * hw + Vec3::Y * hh, 0.0, 1.0),
+        ];
+        let base = (vertices.len() / 8) as u32;
+        for (point, u, v) in corners {
+            vertices.extend_from_slice(&[
+                point.x, point.y, point.z, normal.x, normal.y, normal.z, u, v,
+            ]);
+        }
+        // Corner 0 is the viewer's lower left. `right × up` faces 0-1-2.
+        if right.cross(Vec3::Y).dot(normal) > 0.0 {
+            indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+        } else {
+            indices.extend_from_slice(&[base, base + 2, base + 1, base, base + 3, base + 2]);
+        }
     }
-    // Wound so the face toward the forecourt (−Z) is the front.
-    renderer.upload_uv(&vertices, &[0, 2, 1, 0, 3, 2])
+    renderer.upload_uv(&vertices, &indices)
 }
 
 fn bake_nameboard() -> Result<HtmlCanvasElement, JsValue> {
