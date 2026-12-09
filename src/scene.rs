@@ -27,21 +27,37 @@ pub const WAGON_WIDTH: f32 = 1.15;
 pub const WAGON_HALF: f32 = WAGON_WIDTH * 0.5;
 /// Buffer centres, 1.2 times the gauge apart.
 pub const BUFFER_HALF: f32 = 0.6 * GAUGE;
-/// Pre-widening platform height.
+/// Pre-widening platform height. It sits just under the top of the solebar.
 pub const PLATFORM_TOP: f32 = 0.62;
-/// Coping clearance to a 1.25 coach, the same gap as before the tracks moved in.
-pub const PLATFORM_EDGE: f32 = 1.45;
+/// Slab faces on the rail side. The platforms stay here; the rails move.
+pub const PLATFORM_NEAR_EDGE: f32 = 2.35;
+pub const PLATFORM_FAR_EDGE: f32 = -2.35;
+/// The coping stone stands this far toward the rails past the slab face.
+const COPING_OVERHANG: f32 = 0.02;
+/// Gap from that stone face to the coach side, at platform height.
+pub const PLATFORM_CLEARANCE: f32 = 0.05;
 pub const PLATFORM_DEPTH: f32 = 5.1;
 /// Footbridge deck centre. The slab is 0.12 thick, so the soffit is 0.06
 /// below this and clears the chimney (1.72) by about 0.74.
 pub const DECK_Y: f32 = 2.52;
-/// Centres 1.8 apart. The six-foot is 1.12, about 1.65 times the gauge,
-/// and two 1.25 bodies pass with about 0.55 between them.
-pub const TRACK_SPACING: f32 = 1.8;
-pub const TRACK_Z: [f32; 2] = [TRACK_SPACING * 0.5, -TRACK_SPACING * 0.5];
+/// Each road is pulled out to its own platform. The coach and the cab are
+/// the widest stock at platform height (0.625); the footplate, cylinders,
+/// steps and wagons are narrower. The gap below is from the coping stone.
+const TRACK_TO_SLAB: f32 = COACH_HALF + PLATFORM_CLEARANCE + COPING_OVERHANG;
+pub const TRACK_Z: [f32; 2] = [
+    PLATFORM_NEAR_EDGE - TRACK_TO_SLAB,
+    PLATFORM_FAR_EDGE + TRACK_TO_SLAB,
+];
+/// Centres through the whole loop. A flare only at the station would leave
+/// the rigid rakes off the rails, so the wider spacing runs the full line.
+pub const TRACK_SPACING: f32 = TRACK_Z[0] - TRACK_Z[1];
 
 pub fn platform_inner_edge(track_z: f32) -> f32 {
-    track_z + track_z.signum() * PLATFORM_EDGE
+    if track_z >= 0.0 {
+        PLATFORM_NEAR_EDGE
+    } else {
+        PLATFORM_FAR_EDGE
+    }
 }
 
 fn platform_center_z(track_z: f32) -> f32 {
@@ -360,17 +376,21 @@ fn add_tracks(mesh: &mut MeshBuilder) {
     let rail = [0.32, 0.33, 0.36];
     let mid_x = (TRACK_MIN + TRACK_MAX) * 0.5;
     let length = TRACK_MAX - TRACK_MIN;
+    // Each road keeps its own bed. The six-foot is the gap between them,
+    // which widened when the rails moved out to the platforms.
+    let ballast_width = 1.8 * GAUGE + 0.35;
+    let sleeper_width = 1.8 * GAUGE;
     for &z in &TRACK_Z {
         mesh.add_box(
             Vec3::new(mid_x, 0.07, z),
-            Vec3::new(length, 0.14, 1.8 * GAUGE + 0.35),
+            Vec3::new(length, 0.14, ballast_width),
             ballast,
         );
         let mut x = TRACK_MIN + 0.4;
         while x < TRACK_MAX {
             mesh.add_box(
                 Vec3::new(x, 0.18, z),
-                Vec3::new(0.12, 0.06, 1.8 * GAUGE),
+                Vec3::new(0.12, 0.06, sleeper_width),
                 sleeper,
             );
             x += 0.48;
@@ -446,9 +466,9 @@ fn add_trees_and_flowers(mesh: &mut MeshBuilder) {
 }
 
 fn on_track_bed(z: f32) -> bool {
-    TRACK_Z
-        .iter()
-        .any(|&tz| (z - tz).abs() < 1.45)
+    // Both roads, their ballast, and the six-foot between them.
+    let reach = TRACK_Z[0].abs().max(TRACK_Z[1].abs()) + 1.45;
+    z.abs() < reach
 }
 
 fn add_tree(mesh: &mut MeshBuilder, rng: &mut Rng, x: f32, z: f32) {
@@ -547,8 +567,13 @@ pub const LANDING_HALF_X: f32 = 1.15;
 pub const FLIGHT_STEPS: i32 = 19;
 /// Going. With the riser above, the pitch is about 33°.
 pub const FLIGHT_RUN: f32 = 0.170;
-/// Landing centres, measured outward from each track.
-pub const BRIDGE_LANDING: f32 = 3.55;
+/// Landing centre, out from the slab face onto the platform. The landings
+/// stay put when the rails move; this is where they already stood.
+pub const BRIDGE_LANDING: f32 = 2.10;
+
+pub fn bridge_landing_z(track_z: f32) -> f32 {
+    platform_inner_edge(track_z) + track_z.signum() * BRIDGE_LANDING
+}
 pub const CANOPY_COLUMNS_X: [f32; 5] = [-4.4, -1.8, 0.8, 3.4, 5.6];
 /// An outer signal whose next post is most of a circuit away protects only
 /// this far. A starter's section ends at the next outer post, which is closer.
@@ -1613,8 +1638,8 @@ fn add_footbridge(
     // Soffit is deck_y − 0.06, about 0.74 above the chimney.
     let deck_y = DECK_Y;
     let half_w = 0.85;
-    let far_z = TRACK_Z[1] - BRIDGE_LANDING;
-    let near_z = TRACK_Z[0] + BRIDGE_LANDING;
+    let far_z = bridge_landing_z(TRACK_Z[1]);
+    let near_z = bridge_landing_z(TRACK_Z[0]);
     let tread = [0.68, 0.64, 0.58];
     let steps = FLIGHT_STEPS;
     let run = FLIGHT_RUN;
@@ -1710,7 +1735,8 @@ fn add_footbridge(
             }
         }
     }
-    // The six-foot is about half a coach wide, so the span has no pier there.
+    // The span springs from the platform piers. The six-foot is wide, and
+    // the girders already clear both roads without a pier between them.
 
     // Stringers rest on a stool at the foot and a pier halfway up the flight.
     let stringer = (half_w * 2.0 - 0.2) * 0.5 - 0.04;
@@ -4513,9 +4539,9 @@ mod tests {
 
     #[test]
     fn footbridge_piers_stay_clear_of_both_trains() {
-        // Piers sit on the platforms. The six-foot is too narrow for a pier.
-        let far_z = TRACK_Z[1] - 3.55;
-        let near_z = TRACK_Z[0] + 3.55;
+        // Piers sit on the platforms, clear of both roads.
+        let far_z = bridge_landing_z(TRACK_Z[1]);
+        let near_z = bridge_landing_z(TRACK_Z[0]);
         let pier_z = [far_z - 0.58, far_z + 0.58, near_z - 0.58, near_z + 0.58];
         for z in pier_z {
             for track in TRACK_Z {
@@ -4560,26 +4586,66 @@ mod tests {
     }
 
     #[test]
-    fn stock_clears_a_real_platform_gap() {
+    fn stock_stands_close_to_the_coping() {
         assert!((COACH_WIDTH - 1.25).abs() < 0.01);
         assert!((WAGON_WIDTH - 1.15).abs() < 0.01);
         let ratio = COACH_WIDTH / GAUGE;
         assert!(ratio > 1.8 && ratio < 1.95, "coach/gauge {ratio}");
-        let edge = platform_inner_edge(TRACK_Z[0]);
-        let gap = (edge - TRACK_Z[0]).abs() - COACH_HALF;
-        assert!(gap > 0.4, "platform should still clear the body, gap {gap}");
+        // The platforms did not follow the rails.
+        assert!((PLATFORM_NEAR_EDGE - 2.35).abs() < 1e-4);
+        assert!((PLATFORM_FAR_EDGE + 2.35).abs() < 1e-4);
+        assert!((platform_inner_edge(TRACK_Z[0]) - PLATFORM_NEAR_EDGE).abs() < 1e-4);
+        let coping = PLATFORM_NEAR_EDGE - COPING_OVERHANG;
+        let gap = (coping - TRACK_Z[0]).abs() - COACH_HALF;
+        assert!(
+            (gap - PLATFORM_CLEARANCE).abs() < 1e-4,
+            "coping-to-body gap {gap}"
+        );
+        assert!(gap > 0.04 && gap < 0.06, "gap {gap} should be 0.04–0.06");
+        // Footplate, wagon body and wheels are inside the coach's half-width
+        // at this height, so the coach sets the offset.
+        let footplate_half = (COACH_WIDTH - 0.08) * 0.5;
+        assert!(footplate_half < COACH_HALF - 0.02);
+        assert!(WAGON_HALF < COACH_HALF - 0.02);
+        let wheel_outer = HALF_GAUGE + 0.16 * LOCO_WHEEL_R;
+        assert!(wheel_outer < COACH_HALF - 0.15, "wheels {wheel_outer}");
         let spacing = TRACK_Z[0] - TRACK_Z[1];
-        assert!((spacing - 1.8).abs() < 0.02, "track centres {spacing}");
+        assert!((spacing - TRACK_SPACING).abs() < 1e-4);
+        assert!(spacing > 3.2 && spacing < 3.4, "track centres {spacing}");
         let six_foot = spacing - GAUGE;
-        assert!(
-            (six_foot - 1.12).abs() < 0.05,
-            "six-foot should be about 1.1, got {six_foot}"
-        );
-        let between = spacing - COACH_WIDTH;
-        assert!(
-            between > 0.45 && between < 0.7,
-            "passing coaches should have about half a unit between them, got {between}"
-        );
+        assert!(six_foot > 2.4, "six-foot {six_foot}");
+        // Landings stay on the platforms, where they were at ±4.45.
+        assert!((bridge_landing_z(TRACK_Z[0]) - 4.45).abs() < 1e-3);
+        assert!((bridge_landing_z(TRACK_Z[1]) + 4.45).abs() < 1e-3);
+        // Solebar top is just above the platform, so the coping is below the floor.
+        assert!(PLATFORM_TOP < 0.66 && PLATFORM_TOP > COACH_BODY_BOTTOM);
+        // Nothing in the baked stock, at coping height, is wider than the coach.
+        let world = build_world();
+        let y0 = 0.55;
+        let y1 = PLATFORM_TOP + 0.14;
+        for train in &world.trains {
+            let widest = widest_between(&train.mesh, y0, y1);
+            assert!(
+                widest <= COACH_HALF + 0.002,
+                "stock reaches {widest} at platform height"
+            );
+            for wagon in &train.wagons {
+                let widest = widest_between(&wagon.mesh, y0, y1);
+                assert!(
+                    widest < COACH_HALF - 0.02,
+                    "wagon reaches {widest} at platform height"
+                );
+            }
+        }
+    }
+
+    fn widest_between(mesh: &crate::geom::MeshData, y0: f32, y1: f32) -> f32 {
+        let stride = crate::geom::VERTEX_FLOATS;
+        mesh.vertices
+            .chunks(stride)
+            .filter(|v| v[1] >= y0 && v[1] <= y1)
+            .map(|v| v[2].abs())
+            .fold(0.0, f32::max)
     }
 
     #[test]

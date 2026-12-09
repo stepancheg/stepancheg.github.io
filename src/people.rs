@@ -11,7 +11,7 @@ use glam::{Mat3, Mat4, Vec3};
 
 use crate::geom::{MeshBuilder, MeshData, VERTEX_FLOATS};
 use crate::scene::{
-    BRIDGE_LANDING, BRIDGE_X, COACH_BODY_TOP, DECK_Y, FLIGHT_RUN, FLIGHT_STEPS,
+    bridge_landing_z, BRIDGE_X, COACH_BODY_TOP, DECK_Y, FLIGHT_RUN, FLIGHT_STEPS,
     LANDING_HALF_X, PLATFORM_TOP, SIM_CYCLE, TRACK_Z,
 };
 
@@ -611,8 +611,8 @@ fn straight(origin: Vec3, dir: Vec3, length: f32, period: f32) -> Route {
 }
 
 fn footbridge() -> Route {
-    let near_z = TRACK_Z[0] + BRIDGE_LANDING;
-    let far_z = TRACK_Z[1] - BRIDGE_LANDING;
+    let near_z = bridge_landing_z(TRACK_Z[0]);
+    let far_z = bridge_landing_z(TRACK_Z[1]);
     let mut points = stair_flight(near_z, true);
     points.extend(stair_flight(far_z, false));
     // 72 s divides the cycle and keeps this longer climb near walking speed.
@@ -819,7 +819,8 @@ impl Rng {
 mod tests {
     use super::*;
     use crate::scene::{
-        block_signals, nameboard_faces, platform_inner_edge, CANOPY_COLUMNS_X, NAMEBOARD_W,
+        block_signals, bridge_landing_z, nameboard_faces, platform_inner_edge, CANOPY_COLUMNS_X,
+        NAMEBOARD_W,
         PLATFORM_DEPTH, STATION_X0, STATION_X1,
     };
 
@@ -1005,8 +1006,8 @@ mod tests {
         if x < x0 || x > x1 {
             return false;
         }
-        let near = TRACK_Z[0] + BRIDGE_LANDING;
-        let far = TRACK_Z[1] - BRIDGE_LANDING;
+        let near = bridge_landing_z(TRACK_Z[0]);
+        let far = bridge_landing_z(TRACK_Z[1]);
         (z - near).abs() < 1.15 || (z - far).abs() < 1.15
     }
 
