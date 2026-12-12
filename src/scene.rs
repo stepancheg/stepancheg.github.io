@@ -556,6 +556,168 @@ fn add_hedgerow(mesh: &mut MeshBuilder, rng: &mut Rng, x0: f32, z0: f32, x1: f32
     }
 }
 
+/// A place a tap can stand. The box is the tappable volume; trains are not
+/// boxes, so a tap on a train hits the spot behind it.
+pub struct Visit {
+    pub name: &'static str,
+    pub min: Vec3,
+    pub max: Vec3,
+    pub target: Vec3,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub distance: f32,
+    pub hint: Vec3,
+}
+
+pub fn overview_view() -> (Vec3, f32, f32, f32) {
+    (Vec3::new(-2.4, 2.2, -2.6), 0.18, 0.30, 34.0)
+}
+
+pub fn visits() -> [Visit; 7] {
+        // The slab centre sits inside the building. Stand on the apron.
+        let up_z = platform_inner_edge(TRACK_Z[1]) - 0.95;
+        let down_z = platform_center_z(TRACK_Z[0]);
+    let deck = DECK_Y + 0.2;
+    [
+        Visit {
+            name: "up platform",
+            min: Vec3::new(-14.0, 0.55, up_z - 2.4),
+            max: Vec3::new(8.0, 2.3, up_z + 2.4),
+            target: Vec3::new(-1.6, 1.05, up_z),
+            yaw: 1.35,
+            pitch: 0.16,
+            distance: 5.2,
+            hint: Vec3::new(-1.6, PLATFORM_TOP + 0.04, up_z),
+        },
+        Visit {
+            name: "down platform",
+            min: Vec3::new(-14.0, 0.55, down_z - 2.4),
+            max: Vec3::new(8.0, 2.3, down_z + 2.4),
+            target: Vec3::new(1.2, 1.05, down_z),
+            yaw: -1.2,
+            pitch: 0.16,
+            distance: 5.2,
+            hint: Vec3::new(1.2, PLATFORM_TOP + 0.04, down_z),
+        },
+        Visit {
+            name: "footbridge",
+            min: Vec3::new(BRIDGE_X - 1.3, deck - 0.4, -5.4),
+            max: Vec3::new(BRIDGE_X + 1.3, deck + 1.3, 5.4),
+            target: Vec3::new(BRIDGE_X, deck + 0.35, 0.0),
+            yaw: 0.15,
+            pitch: 0.28,
+            distance: 8.5,
+            hint: Vec3::new(BRIDGE_X, deck + 0.08, 0.0),
+        },
+        Visit {
+            name: "stairs",
+            min: Vec3::new(-11.3, 0.4, 3.2),
+            max: Vec3::new(-7.6, 2.7, 5.8),
+            target: Vec3::new(-9.6, 1.55, 4.45),
+            yaw: -1.15,
+            pitch: 0.38,
+            distance: 7.5,
+            hint: Vec3::new(-9.2, 1.15, 4.45),
+        },
+        Visit {
+            name: "forecourt",
+            min: Vec3::new(-5.2, 0.0, -14.2),
+            max: Vec3::new(4.2, 2.6, -6.3),
+            target: Vec3::new(-0.4, 1.35, -9.2),
+            yaw: 3.1,
+            pitch: 0.24,
+            distance: 9.0,
+            hint: Vec3::new(-0.4, 0.08, -10.2),
+        },
+        Visit {
+            name: "village",
+            min: Vec3::new(-22.0, 0.0, -19.6),
+            max: Vec3::new(22.0, 2.2, -14.0),
+            target: Vec3::new(2.0, 1.4, -16.8),
+            yaw: 1.55,
+            pitch: 0.22,
+            distance: 12.0,
+            hint: Vec3::new(2.0, 0.08, -16.8),
+        },
+        Visit {
+            name: "lineside",
+            min: Vec3::new(9.0, 0.0, 2.6),
+            max: Vec3::new(18.0, 2.4, 5.6),
+            target: Vec3::new(13.0, 1.15, 4.0),
+            yaw: 1.6,
+            pitch: 0.2,
+            distance: 7.0,
+            hint: Vec3::new(13.0, 0.06, 4.0),
+        },
+    ]
+}
+
+/// Closest visit volume the ray enters. `None` is open country or sky.
+pub fn visit_hit(origin: Vec3, dir: Vec3) -> Option<usize> {
+    let mut best: Option<(usize, f32)> = None;
+    for (index, spot) in visits().iter().enumerate() {
+        if let Some(t) = ray_aabb(origin, dir, spot.min, spot.max) {
+            if t > 0.2 && best.map(|(_, prev)| t < prev).unwrap_or(true) {
+                best = Some((index, t));
+            }
+        }
+    }
+    best.map(|(index, _)| index)
+}
+
+fn ray_aabb(origin: Vec3, dir: Vec3, min: Vec3, max: Vec3) -> Option<f32> {
+    let mut tmin = 0.0_f32;
+    let mut tmax = 1.0e6_f32;
+    for axis in 0..3 {
+        let o = origin[axis];
+        let d = dir[axis];
+        if d.abs() < 1e-6 {
+            if o < min[axis] || o > max[axis] {
+                return None;
+            }
+            continue;
+        }
+        let mut t1 = (min[axis] - o) / d;
+        let mut t2 = (max[axis] - o) / d;
+        if t1 > t2 {
+            std::mem::swap(&mut t1, &mut t2);
+        }
+        tmin = tmin.max(t1);
+        tmax = tmax.min(t2);
+        if tmin > tmax {
+            return None;
+        }
+    }
+    if tmax < 0.0 {
+        None
+    } else if tmin >= 0.0 {
+        Some(tmin)
+    } else {
+        Some(tmax)
+    }
+}
+
+pub fn hint_ring() -> crate::geom::MeshData {
+    let mut mesh = MeshBuilder::new();
+    let warm = [1.0, 0.94, 0.82];
+    let n = 28;
+    for i in 0..n {
+        let a0 = i as f32 / n as f32 * std::f32::consts::TAU;
+        let a1 = (i + 1) as f32 / n as f32 * std::f32::consts::TAU;
+        let inner = 0.62;
+        let p = |a: f32, r: f32| Vec3::new(a.cos() * r, 0.0, a.sin() * r);
+        mesh.add_quad(
+            p(a0, inner),
+            p(a1, inner),
+            p(a1, 1.0),
+            p(a0, 1.0),
+            warm,
+            Vec3::new(0.0, -1.0, 0.0),
+        );
+    }
+    mesh.finish()
+}
+
 fn on_track_bed(z: f32) -> bool {
     // Both roads, their ballast, and the six-foot between them.
     let reach = TRACK_Z[0].abs().max(TRACK_Z[1].abs()) + 1.45;
@@ -5044,6 +5206,15 @@ mod tests {
             "the court in front of the door is kept clear"
         );
         assert!(!on_station_approach(12.0, -10.5));
+    }
+
+    #[test]
+    fn a_tap_on_open_ground_is_not_a_visit() {
+        let spots = visits();
+        let up = spots.iter().position(|spot| spot.name == "up platform").unwrap();
+        let origin = Vec3::new(-1.0, 6.0, spots[up].hint.z);
+        assert_eq!(visit_hit(origin, Vec3::new(0.0, -1.0, 0.0)), Some(up));
+        assert!(visit_hit(Vec3::new(40.0, 30.0, 70.0), Vec3::Y).is_none());
     }
 
     #[test]

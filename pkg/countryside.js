@@ -506,6 +506,10 @@ function __wbg_get_imports() {
         __wbg_texParameteri_e24e4fdc17153838: function(arg0, arg1, arg2, arg3) {
             arg0.texParameteri(arg1 >>> 0, arg2 >>> 0, arg3);
         },
+        __wbg_timeStamp_e394c7b3859c9fb1: function(arg0) {
+            const ret = arg0.timeStamp;
+            return ret;
+        },
         __wbg_uniform1f_fe417acc7c7a1dc5: function(arg0, arg1, arg2) {
             arg0.uniform1f(arg1, arg2);
         },

@@ -11,7 +11,7 @@ mod scene;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Vec3, Vec4};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 use web_sys::{
@@ -23,7 +23,8 @@ use web_sys::{
 use crate::geom::MeshBuilder;
 use crate::gpu::{FrameUniforms, GpuMesh, Renderer};
 use crate::scene::{
-    block_occupied, block_signals, cycle_offset, nameboard_faces, station_clock,
+    block_occupied, block_signals, cycle_offset, hint_ring, nameboard_faces, station_clock,
+    visit_hit, visits, overview_view,
     puff_appearance, smoke_clearance, wagon_offset, wagon_order, Service, SmokePuff, Traffic,
     TrainAsset, WheelSpec, FOG_COLOR,
     NAMEBOARD_H, NAMEBOARD_W, SIM_CYCLE,
@@ -47,6 +48,15 @@ struct Input {
     distance: f32,
     auto_yaw: f32,
     reduced_motion: bool,
+    down_ms: f64,
+    down_x: f32,
+    down_y: f32,
+    moved: bool,
+    tap: Option<(f32, f32)>,
+    hover: Option<(f32, f32)>,
+    /// Set once the viewer drags or taps, so the slow spin stays stopped.
+    aimed: bool,
+    cancel_glide: bool,
     /// Look-at point. The default frames the halt; a query string can aim
     /// the camera at one tree for a close look.
     target: Vec3,
@@ -115,6 +125,22 @@ struct App {
     /// When set, `elapsed` is the wall clock folded into `SIM_CYCLE`.
     /// A `t=` query locks the scene to that offset instead.
     follow_clock: bool,
+    glide: Option<Glide>,
+    idle: f32,
+    fine_pointer: bool,
+    ring: GpuMesh,
+}
+
+struct Glide {
+    from_target: Vec3,
+    from_yaw: f32,
+    from_pitch: f32,
+    from_dist: f32,
+    to_target: Vec3,
+    to_yaw: f32,
+    to_pitch: f32,
+    to_dist: f32,
+    t: f32,
 }
 
 #[wasm_bindgen(start)]
@@ -188,6 +214,12 @@ fn boot() -> Result<(), JsValue> {
     // `t=` pins a screenshot or a test. Otherwise the scene follows the clock.
     let follow_clock = query.time.is_none() && !query.freeze;
     let initial = query.time.unwrap_or_else(wall_clock_time);
+    let fine_pointer = window
+        .match_media("(pointer: fine)")
+        .ok()
+        .flatten()
+        .map(|list| list.matches())
+        .unwrap_or(false);
     let reduced_motion = window
         .match_media("(prefers-reduced-motion: reduce)")
         .ok()
@@ -205,6 +237,14 @@ fn boot() -> Result<(), JsValue> {
         distance: query.distance.unwrap_or(34.0),
         auto_yaw: if reduced_motion { 0.0 } else { initial * 0.045 },
         reduced_motion,
+        down_ms: 0.0,
+        down_x: 0.0,
+        down_y: 0.0,
+        moved: false,
+        tap: None,
+        hover: None,
+        aimed: false,
+        cancel_glide: false,
         target: query.target.unwrap_or(Vec3::new(-2.4, 2.2, -2.6)),
     }));
     bind_pointer(&canvas, &input)?;
@@ -231,6 +271,7 @@ fn boot() -> Result<(), JsValue> {
     let clock_hour = renderer.upload(&clock_hand(0.11, 0.022, 0.006, [0.05, 0.05, 0.06]))?;
     let clock_minute = renderer.upload(&clock_hand(0.16, 0.014, 0.005, [0.05, 0.05, 0.06]))?;
     let clock_second = renderer.upload(&clock_hand(0.175, 0.006, 0.004, [0.72, 0.10, 0.08]))?;
+    let ring = renderer.upload(&hint_ring())?;
 
     // Integrate from the start of this cycle so smoke, freight, and signals
     // already match the clock on the first frame.
@@ -284,6 +325,10 @@ fn boot() -> Result<(), JsValue> {
         light_dir: Vec3::new(-0.48, 0.74, 0.42).normalize(),
         ready: false,
         follow_clock,
+        glide: None,
+        idle: 0.0,
+        fine_pointer,
+        ring,
     };
     start_loop(app);
     Ok(())
@@ -358,8 +403,51 @@ impl App {
                 let input = self.input.borrow();
                 input.dragging || input.pinch_span > 0.0 || input.reduced_motion
             };
-            if !paused {
+            let aimed = self.input.borrow().aimed;
+            if !paused && !aimed {
                 self.input.borrow_mut().auto_yaw += dt * 0.045;
+            }
+        }
+        self.idle += dt;
+        let (cancel, tap) = {
+            let mut input = self.input.borrow_mut();
+            let cancel = input.cancel_glide;
+            input.cancel_glide = false;
+            let tap = input.tap.take();
+            (cancel, tap)
+        };
+        if cancel {
+            self.glide = None;
+        }
+        if let Some((x, y)) = tap {
+            self.begin_visit(x, y);
+            self.idle = 0.0;
+        }
+        if let Some(mut glide) = self.glide.take() {
+            let step = if self.input.borrow().reduced_motion {
+                1.0
+            } else {
+                dt / 1.2
+            };
+            glide.t = (glide.t + step).min(1.0);
+            let s = glide.t * glide.t * (3.0 - 2.0 * glide.t);
+            let mut dyaw = glide.to_yaw - glide.from_yaw;
+            let tau = std::f32::consts::TAU;
+            while dyaw > tau * 0.5 {
+                dyaw -= tau;
+            }
+            while dyaw < -tau * 0.5 {
+                dyaw += tau;
+            }
+            {
+                let mut input = self.input.borrow_mut();
+                input.target = glide.from_target.lerp(glide.to_target, s);
+                input.yaw = glide.from_yaw + dyaw * s;
+                input.pitch = glide.from_pitch + (glide.to_pitch - glide.from_pitch) * s;
+                input.distance = glide.from_dist + (glide.to_dist - glide.from_dist) * s;
+            }
+            if glide.t < 1.0 {
+                self.glide = Some(glide);
             }
         }
         self.traffic.advance_to(self.elapsed);
@@ -409,6 +497,34 @@ impl App {
             fog: FOG_COLOR,
             cirrus_time: cirrus_time(self.unix_seconds),
         };
+
+        if self.fine_pointer {
+            let hover = {
+                let mut input = self.input.borrow_mut();
+                input.hover.take()
+            };
+            let dragging = self.input.borrow().dragging;
+            let cursor = if let Some((x, y)) = hover {
+                let (eye, dir) = pointer_ray(
+                    &self.input.borrow(),
+                    self.canvas.client_width().max(1),
+                    self.canvas.client_height().max(1),
+                    x,
+                    y,
+                );
+                if visit_hit(eye, dir).is_some() {
+                    "pointer"
+                } else {
+                    "grab"
+                }
+            } else if dragging {
+                "grabbing"
+            } else {
+                "grab"
+            };
+            let html: &HtmlElement = self.canvas.unchecked_ref();
+            let _ = html.style().set_property("cursor", cursor);
+        }
 
         self.renderer.begin_shadow();
         self.draw_items(true, &uniforms);
@@ -500,9 +616,80 @@ impl App {
         if !shadow {
             self.renderer
                 .draw_glazing(&self.station_glass, &uniforms.view_proj);
+            self.draw_visit_hints(uniforms);
             self.draw_cumulus(uniforms);
             self.draw_smoke(uniforms);
             self.draw_signals(uniforms);
+        }
+    }
+
+    fn begin_visit(&mut self, x: f32, y: f32) {
+        let (width, height) = (
+            self.canvas.client_width().max(1),
+            self.canvas.client_height().max(1),
+        );
+        let (from_target, from_yaw, from_pitch, from_dist, eye, dir) = {
+            let mut input = self.input.borrow_mut();
+            input.yaw += input.auto_yaw;
+            input.auto_yaw = 0.0;
+            input.aimed = true;
+            let (eye, dir) = pointer_ray(&input, width, height, x, y);
+            (
+                input.target,
+                input.yaw,
+                input.pitch,
+                input.distance,
+                eye,
+                dir,
+            )
+        };
+        let (target, yaw, pitch, distance) = if let Some(index) = visit_hit(eye, dir) {
+            let spot = &visits()[index];
+            (spot.target, spot.yaw, spot.pitch, spot.distance)
+        } else {
+            overview_view()
+        };
+        let jump = self.input.borrow().reduced_motion;
+        self.glide = Some(Glide {
+            from_target,
+            from_yaw,
+            from_pitch,
+            from_dist,
+            to_target: target,
+            to_yaw: yaw,
+            to_pitch: pitch,
+            to_dist: distance,
+            t: if jump { 1.0 } else { 0.0 },
+        });
+    }
+
+    fn draw_visit_hints(&self, uniforms: &FrameUniforms) {
+        let elapsed = self.elapsed;
+        let idle = self.idle;
+        let reduced = self.input.borrow().reduced_motion;
+        let show = elapsed < 4.0 || (idle > 20.0 && idle < 22.4);
+        if !show {
+            return;
+        }
+        let alpha = if reduced {
+            0.07
+        } else {
+            let phase = if elapsed < 4.0 { elapsed } else { idle - 20.0 };
+            0.08 + 0.10 * (phase * 3.2).sin().max(0.0)
+        };
+        let here = self.input.borrow().target;
+        for spot in &visits() {
+            if (here - spot.target).length() < 2.8 {
+                continue;
+            }
+            let model = Mat4::from_translation(spot.hint) * Mat4::from_scale(Vec3::new(2.4, 1.0, 2.4));
+            self.renderer.draw_emissive(
+                &self.ring,
+                &model,
+                &uniforms.view_proj,
+                [1.0, 0.94, 0.80],
+                alpha,
+            );
         }
     }
 
@@ -726,6 +913,23 @@ impl App {
     }
 }
 
+fn pointer_ray(input: &Input, width: i32, height: i32, x: f32, y: f32) -> (Vec3, Vec3) {
+    let (eye, view_proj) = camera(
+        input.yaw + input.auto_yaw,
+        input.pitch,
+        input.distance,
+        input.target,
+        width,
+        height,
+    );
+    let inv = view_proj.inverse();
+    let nx = (x / width as f32) * 2.0 - 1.0;
+    let ny = 1.0 - (y / height as f32) * 2.0;
+    let clip = inv * Vec4::new(nx, ny, 1.0, 1.0);
+    let far = clip.truncate() / clip.w.max(1e-6);
+    (eye, (far - eye).normalize_or_zero())
+}
+
 fn camera(
     yaw: f32,
     pitch: f32,
@@ -841,9 +1045,15 @@ fn bind_pointer(canvas: &HtmlCanvasElement, input: &Rc<RefCell<Input>>) -> Resul
         if !input.pointers.iter().any(|pointer| pointer.0 == id) {
             input.pointers.push((id, x, y));
         }
+        input.down_ms = event.time_stamp();
+        input.down_x = x;
+        input.down_y = y;
+        input.moved = false;
+        input.cancel_glide = true;
         if input.pointers.len() >= 2 {
             input.dragging = false;
             input.pinch_span = pointer_span(&input.pointers);
+            input.moved = true;
         } else {
             input.dragging = true;
             input.last_x = x;
@@ -870,6 +1080,7 @@ fn bind_pointer(canvas: &HtmlCanvasElement, input: &Rc<RefCell<Input>>) -> Resul
                 pointer.1 = x;
                 pointer.2 = y;
             } else if !input.dragging {
+                input.hover = Some((x, y));
                 return;
             }
             if input.pointers.len() >= 2 {
@@ -884,14 +1095,22 @@ fn bind_pointer(canvas: &HtmlCanvasElement, input: &Rc<RefCell<Input>>) -> Resul
                 return;
             }
             if !input.dragging {
+                input.hover = Some((x, y));
                 return;
             }
-            let dx = x - input.last_x;
-            let dy = y - input.last_y;
+            let travel = (x - input.down_x).hypot(y - input.down_y);
+            if travel > 8.0 {
+                input.moved = true;
+                input.aimed = true;
+            }
+            if input.moved {
+                let dx = x - input.last_x;
+                let dy = y - input.last_y;
+                input.yaw -= dx * 0.005;
+                input.pitch = (input.pitch + dy * 0.0035).clamp(0.18, 0.95);
+            }
             input.last_x = x;
             input.last_y = y;
-            input.yaw -= dx * 0.005;
-            input.pitch = (input.pitch + dy * 0.0035).clamp(0.18, 0.95);
             event.prevent_default();
         }));
     target.add_event_listener_with_callback("pointermove", move_event.as_ref().unchecked_ref())?;
@@ -914,6 +1133,13 @@ fn bind_pointer(canvas: &HtmlCanvasElement, input: &Rc<RefCell<Input>>) -> Resul
         } else {
             input.dragging = false;
             input.pinch_span = 0.0;
+            let x = event.client_x() as f32;
+            let y = event.client_y() as f32;
+            let travel = (x - input.down_x).hypot(y - input.down_y);
+            let dt = event.time_stamp() - input.down_ms;
+            if !input.moved && travel < 8.0 && dt < 250.0 && dt >= 0.0 {
+                input.tap = Some((x, y));
+            }
             let html: &HtmlElement = canvas_up.unchecked_ref();
             let _ = html.style().set_property("cursor", "grab");
         }
