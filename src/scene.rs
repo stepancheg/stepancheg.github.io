@@ -2166,6 +2166,56 @@ fn add_bench(mesh: &mut MeshBuilder, origin: Vec3, wood: [f32; 3], iron: [f32; 3
     }
 }
 
+/// Shallow segmental corrugated roof on the span only. The stairs stay open.
+fn add_span_roof(mesh: &mut MeshBuilder, x_center: f32, z0: f32, z1: f32, eaves_y: f32, half_w: f32) {
+    let rise = 0.24;
+    let half = half_w + 0.12;
+    let cols = 8;
+    let rows = 12;
+    let saved = mesh.material;
+    mesh.material = 4.0;
+    let sheet = [0.55, 0.57, 0.55];
+    for j in 0..rows {
+        let za = z0 + (z1 - z0) * (j as f32 / rows as f32);
+        let zb = z0 + (z1 - z0) * ((j + 1) as f32 / rows as f32);
+        for i in 0..cols {
+            let ta = -1.0 + 2.0 * (i as f32 / cols as f32);
+            let tb = -1.0 + 2.0 * ((i + 1) as f32 / cols as f32);
+            let ya = eaves_y + rise * (1.0 - ta * ta);
+            let yb = eaves_y + rise * (1.0 - tb * tb);
+            let xa = x_center + ta * half;
+            let xb = x_center + tb * half;
+            mesh.add_quad(
+                Vec3::new(xa, ya, za),
+                Vec3::new(xb, yb, za),
+                Vec3::new(xb, yb, zb),
+                Vec3::new(xa, ya, zb),
+                sheet,
+                Vec3::new(x_center, eaves_y - 2.0, (za + zb) * 0.5),
+            );
+        }
+    }
+    mesh.material = 0.0;
+    let green = [0.13, 0.28, 0.18];
+    let gutter = [0.16, 0.17, 0.18];
+    for sign in [-1.0_f32, 1.0] {
+        let x = x_center + sign * half;
+        mesh.add_box(
+            Vec3::new(x, eaves_y - 0.05, (z0 + z1) * 0.5),
+            Vec3::new(0.045, 0.18, z1 - z0 + 0.06),
+            green,
+        );
+        mesh.add_cylinder(
+            Vec3::new(x, eaves_y - 0.15, z0),
+            Vec3::new(x, eaves_y - 0.15, z1),
+            0.032,
+            8,
+            gutter,
+        );
+    }
+    mesh.material = saved;
+}
+
 fn add_footbridge(
     mesh: &mut MeshBuilder,
     iron: [f32; 3],
@@ -2204,11 +2254,7 @@ fn add_footbridge(
         Vec3::new(half_w * 2.0, 0.12, span_z1 - span_z0),
         slate,
     );
-    mesh.add_box(
-        Vec3::new(BRIDGE_X, deck_y + 1.42, span_mid_z),
-        Vec3::new(half_w * 2.0 + 0.12, 0.08, span_z1 - span_z0),
-        slate,
-    );
+    add_span_roof(mesh, BRIDGE_X, span_z0, span_z1, deck_y + 1.30, half_w);
     add_lattice_side(
         mesh,
         BRIDGE_X - half_w,
