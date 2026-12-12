@@ -168,10 +168,17 @@ vec3 cirrus(vec3 dir, vec3 sky, float time) {
 
 bool coach_window(vec2 p) {
     for (int i = 0; i < 3; i++) {
-        float cx = -3.55 - float(i) * 3.25;
-        if (abs(p.y - 1.12) < 0.16) {
-            if (abs(p.x - (cx - 0.65)) < 0.22 || abs(p.x - (cx + 0.55)) < 0.22) {
-                return true;
+        float cx = -3.55 - float(i) * 4.60;
+        if (abs(p.y - 1.16) < 0.15) {
+            for (int d = 0; d < 4; d++) {
+                if (abs(p.x - (cx - 1.44 + float(d) * 0.96)) < 0.10) {
+                    return true;
+                }
+            }
+            for (int q = 0; q < 3; q++) {
+                if (abs(p.x - (cx - 0.96 + float(q) * 0.96)) < 0.11) {
+                    return true;
+                }
             }
         }
     }

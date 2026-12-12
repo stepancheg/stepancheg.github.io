@@ -2914,7 +2914,7 @@ fn add_beam(mesh: &mut MeshBuilder, a: Vec3, b: Vec3, half: f32, color: [f32; 3]
 
 /// Nose and tail of a passenger consist, in the locomotive's forward direction.
 pub const TRAIN_NOSE: f32 = 2.2;
-pub const TRAIN_TAIL: f32 = 11.6;
+pub const TRAIN_TAIL: f32 = 15.1;
 /// Freight rakes are a locomotive plus six wagons, brake van at the rear.
 pub const FREIGHT_TAIL: f32 = 24.7;
 /// Local position of the chimney lip. Smoke is spawned just above it.
@@ -5083,14 +5083,16 @@ struct TrainPalette {
 fn add_coach_body(mesh: &mut MeshBuilder, cx: f32, color: [f32; 3]) {
     let y0 = COACH_BODY_BOTTOM;
     let y1 = COACH_BODY_TOP;
-    let x0 = cx - 1.325;
-    let x1 = cx + 1.325;
+    let half_len = 2.05;
+    let x0 = cx - half_len;
+    let x1 = cx + half_len;
     let outer = COACH_HALF;
     let recess = 0.025_f32;
-    let win_y = COACH_WINDOW_Y;
-    let win_hx = 0.23;
-    let win_hy = COACH_WINDOW_HALF;
-    let openings = [cx - 0.65, cx + 0.55];
+    let win_y = 1.16;
+    let win_hy = 0.14;
+    // Four compartment doors, and a fixed quarter-light between each pair.
+    let doors = [cx - 1.44, cx - 0.48, cx + 0.48, cx + 1.44];
+    let lights = [cx - 0.96, cx, cx + 0.96];
     let win_bot = win_y - win_hy;
     let win_top = win_y + win_hy;
     let end_t = 0.07;
@@ -5129,33 +5131,97 @@ fn add_coach_body(mesh: &mut MeshBuilder, cx: f32, color: [f32; 3]) {
         let span1 = x1 - end_t;
         panel(span0, span1, y0, win_bot);
         panel(span0, span1, win_top, y1);
-        let mut edges = [span0, 0.0, 0.0, 0.0, 0.0, span1];
-        edges[1] = openings[0] - win_hx;
-        edges[2] = openings[0] + win_hx;
-        edges[3] = openings[1] - win_hx;
-        edges[4] = openings[1] + win_hx;
-        panel(edges[0], edges[1], win_bot, win_top);
-        panel(edges[2], edges[3], win_bot, win_top);
-        panel(edges[4], edges[5], win_bot, win_top);
+        let mut cuts: Vec<(f32, f32)> = Vec::new();
+        for dx in doors {
+            cuts.push((dx - 0.085, dx + 0.085));
+        }
+        for lx in lights {
+            cuts.push((lx - 0.09, lx + 0.09));
+        }
+        cuts.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        let mut cursor = span0;
+        for (a, b) in cuts {
+            panel(cursor, a, win_bot, win_top);
+            cursor = b;
+        }
+        panel(cursor, span1, win_bot, win_top);
+
+        // Door outline, set in from the outer skin so the edge is a real reveal.
+        // Outline sits proud of the waist, above the coping, so it does not
+        // widen the coach at platform height.
+        let door_z = side * (outer + 0.008);
+        let line = scale_color(color, 0.78);
+        for dx in doors {
+            mesh.add_box(
+                Vec3::new(dx, 1.46, door_z),
+                Vec3::new(0.36, 0.028, 0.012),
+                line,
+            );
+            mesh.add_box(
+                Vec3::new(dx - 0.165, 1.14, door_z),
+                Vec3::new(0.028, 0.64, 0.012),
+                line,
+            );
+            mesh.add_box(
+                Vec3::new(dx + 0.165, 1.14, door_z),
+                Vec3::new(0.028, 0.64, 0.012),
+                line,
+            );
+        }
 
         mesh.specular = 0.0;
         mesh.material = 1.0;
         let glass = [0.09, 0.11, 0.10];
-        // A few millimetres inside the reveal so the pane does not fight the frame.
         let gz = side * (outer - recess - 0.003);
-        for wx in openings {
-            let c = Vec3::new(wx, win_y, gz);
-            let interior = Vec3::new(wx, win_y, 0.0);
+        let pane = |mesh: &mut MeshBuilder, x: f32, hx: f32| {
+            let c = Vec3::new(x, win_y, gz);
+            let interior = Vec3::new(x, win_y, 0.0);
             mesh.add_quad(
-                c + Vec3::new(-win_hx, -win_hy, 0.0),
-                c + Vec3::new(win_hx, -win_hy, 0.0),
-                c + Vec3::new(win_hx, win_hy, 0.0),
-                c + Vec3::new(-win_hx, win_hy, 0.0),
+                c + Vec3::new(-hx, -win_hy, 0.0),
+                c + Vec3::new(hx, -win_hy, 0.0),
+                c + Vec3::new(hx, win_hy, 0.0),
+                c + Vec3::new(-hx, win_hy, 0.0),
                 glass,
                 interior,
             );
+        };
+        for dx in doors {
+            pane(mesh, dx, 0.075);
+        }
+        for lx in lights {
+            pane(mesh, lx, 0.08);
         }
         mesh.material = 0.0;
+
+        let brass = [0.72, 0.58, 0.28];
+        let iron = [0.16, 0.16, 0.17];
+        mesh.specular = 0.2;
+        for dx in doors {
+            mesh.add_box(
+                Vec3::new(dx + 0.10, win_y - 0.02, side * (outer + 0.012)),
+                Vec3::new(0.018, 0.22, 0.012),
+                [0.35, 0.22, 0.12],
+            );
+            mesh.add_box(
+                Vec3::new(dx + 0.11, 1.02, side * (outer + 0.018)),
+                Vec3::new(0.045, 0.035, 0.02),
+                brass,
+            );
+            for edge in [-0.20_f32, 0.20] {
+                mesh.add_cylinder(
+                    Vec3::new(dx + edge, 0.78, side * (outer + 0.02)),
+                    Vec3::new(dx + edge, 1.42, side * (outer + 0.02)),
+                    0.011,
+                    6,
+                    iron,
+                );
+            }
+            mesh.add_box(
+                Vec3::new(dx, 0.50, side * (outer + 0.06)),
+                Vec3::new(0.42, 0.035, 0.10),
+                iron,
+            );
+        }
         mesh.specular = saved;
     }
 }
@@ -5169,26 +5235,26 @@ fn build_passenger(palette: TrainPalette, road: usize, track_z: f32, direction: 
     // Three carriages trailing behind the locomotive (local -X).
     mesh.specular = 0.04;
     for i in 0..3 {
-        let cx = -3.55 - i as f32 * 3.25;
+        let cx = -3.55 - i as f32 * 4.60;
         mesh.add_box(
             Vec3::new(cx, 0.58, 0.0),
-            Vec3::new(2.7, 0.16, COACH_WIDTH - 0.08),
+            Vec3::new(4.15, 0.16, COACH_WIDTH - 0.08),
             dark,
         );
-        add_buffer_beam(&mut mesh, cx + 1.33, 1.0, 0.50, COACH_WIDTH - 0.06, dark);
-        add_buffer_beam(&mut mesh, cx - 1.33, -1.0, 0.50, COACH_WIDTH - 0.06, dark);
+        add_buffer_beam(&mut mesh, cx + 2.02, 1.0, 0.50, COACH_WIDTH - 0.06, dark);
+        add_buffer_beam(&mut mesh, cx - 2.02, -1.0, 0.50, COACH_WIDTH - 0.06, dark);
         add_coach_body(&mut mesh, cx, palette.car);
         mesh.add_box(
             Vec3::new(cx, 1.56, 0.0),
-            Vec3::new(2.8, 0.12, COACH_WIDTH + 0.06),
+            Vec3::new(4.28, 0.12, COACH_WIDTH + 0.06),
             palette.car_roof,
         );
         mesh.add_box(
             Vec3::new(cx, 0.78, 0.0),
-            Vec3::new(2.66, 0.10, COACH_WIDTH - 0.12),
+            Vec3::new(4.08, 0.10, COACH_WIDTH - 0.12),
             palette.accent,
         );
-        add_axles(&mut wheels, cx, 0.85, car_radius);
+        add_axles(&mut wheels, cx, 1.35, car_radius);
     }
     mesh.specular = 0.0;
     finish_train(
@@ -6194,7 +6260,7 @@ mod tests {
                 skin += 1;
             }
         }
-        assert_eq!(glass, 72, "two panes on each side of three coaches");
+        assert_eq!(glass, 252, "four doors and three quarter-lights, both sides, three coaches");
         assert!(skin > 0, "the side frame should still reach the outer skin");
     }
 
