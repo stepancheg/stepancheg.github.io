@@ -26,6 +26,8 @@ uniform mat4 u_light_vp;
 uniform mat3 u_normal_mat;
 uniform float u_pose;
 uniform float u_sway;
+uniform float u_wind;
+uniform float u_time;
 
 out vec3 v_normal;
 out vec3 v_color;
@@ -36,6 +38,14 @@ out vec3 v_material;
 
 void main() {
     vec3 pos = a_pos;
+    // Broadleaf foliage. Material 5, height weight in x, phase in y.
+    if (a_material.z > 4.5 && a_material.z < 6.0 && u_wind > 0.5) {
+        float h = clamp(a_material.x, 0.0, 1.0);
+        float phase = a_material.y * 6.2831853;
+        float bend = h * h;
+        pos.x += sin(u_time * 0.75 + phase) * 0.055 * bend;
+        pos.z += cos(u_time * 0.52 + phase * 1.4) * 0.038 * bend;
+    }
     // Standing crowd only. A slow sway and a smaller head turn, both
     // periodic on the 360 s clock so the fold does not pop.
     if (u_sway > 0.5) {
@@ -422,8 +432,10 @@ void main() {
     }
     vec3 albedo = pow(clamp(v_color, 0.0, 1.0), vec3(2.2));
     vec3 n_lit = normalize(v_normal);
-    float gloss = max(v_material.x, 0.0);
-    if (u_mode < 0.5 && v_material.z > 1.5) {
+    bool foliage = v_material.z > 4.5 && v_material.z < 6.0;
+    float gloss = foliage ? 0.0 : max(v_material.x, 0.0);
+    // Brick and roofs. Foliage is material 5 and keeps its own colour.
+    if (u_mode < 0.5 && v_material.z > 1.5 && v_material.z < 4.5) {
         if (v_material.z > 2.85 && v_material.z < 3.7) {
             brick_surface(v_world, v_material.z, n_lit, albedo, gloss);
         } else {
@@ -458,7 +470,7 @@ void main() {
         } else if (u_mode < 0.5) {
             vec3 n = n_lit;
             vec3 l = normalize(u_light_dir);
-            float wrap = clamp(v_material.y, 0.0, 0.85);
+            float wrap = foliage ? 0.45 : clamp(v_material.y, 0.0, 0.85);
             float ndotl = clamp((dot(n, l) + wrap) / (1.0 + wrap), 0.0, 1.0);
             float hemi = clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
             vec3 ambient = mix(vec3(0.30, 0.28, 0.20), vec3(0.40, 0.48, 0.52), hemi);
@@ -548,6 +560,7 @@ struct ColorProgram {
     albedo: WebGlUniformLocation,
     use_tex: WebGlUniformLocation,
     time: WebGlUniformLocation,
+    wind: WebGlUniformLocation,
     pose: WebGlUniformLocation,
     sway: WebGlUniformLocation,
 }
@@ -569,6 +582,8 @@ pub struct FrameUniforms {
     pub fog: [f32; 3],
     /// Epoch seconds reduced to a modest range, for the high-cloud drift.
     pub cirrus_time: f32,
+    /// 0 under reduced motion, so broadleaf crowns stay still.
+    pub wind: f32,
 }
 
 impl Renderer {
@@ -592,6 +607,7 @@ impl Renderer {
             albedo: loc(&gl, &color_program, "u_albedo")?,
             use_tex: loc(&gl, &color_program, "u_use_tex")?,
             time: loc(&gl, &color_program, "u_time")?,
+            wind: loc(&gl, &color_program, "u_wind")?,
             pose: loc(&gl, &color_program, "u_pose")?,
             sway: loc(&gl, &color_program, "u_sway")?,
             program: color_program,
@@ -771,6 +787,7 @@ impl Renderer {
         gl.uniform3f(Some(&self.color.tint), 1.0, 1.0, 1.0);
         gl.uniform1f(Some(&self.color.alpha), 1.0);
         gl.uniform1f(Some(&self.color.time), uniforms.cirrus_time);
+        gl.uniform1f(Some(&self.color.wind), uniforms.wind);
         gl.uniform1f(Some(&self.color.pose), 0.0);
         gl.uniform1f(Some(&self.color.sway), 0.0);
         gl.active_texture(Gl::TEXTURE0);

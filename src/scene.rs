@@ -520,7 +520,7 @@ fn add_horizon_woods(mesh: &mut MeshBuilder) {
             if reserved_ground(x, z) {
                 continue;
             }
-            add_tree(mesh, &mut rng, x, z);
+            add_broadleaf(mesh, &mut rng, x, z, true);
         }
     }
     // A few hedgerows in the open fields, with a tree every so often.
@@ -725,6 +725,10 @@ fn on_track_bed(z: f32) -> bool {
 }
 
 fn add_tree(mesh: &mut MeshBuilder, rng: &mut Rng, x: f32, z: f32) {
+    if rng.f32() >= 0.46 {
+        add_broadleaf(mesh, rng, x, z, false);
+        return;
+    }
     let ground = terrain_height(x, z);
     let trunk = [0.46, 0.31, 0.20];
     let height = rng.range(1.1, 1.8);
@@ -736,43 +740,104 @@ fn add_tree(mesh: &mut MeshBuilder, rng: &mut Rng, x: f32, z: f32) {
         6,
         trunk,
     );
-    if rng.f32() < 0.46 {
-        let foliage = scale_color([0.28, 0.48, 0.30], rng.range(0.85, 1.15));
-        let mut y = ground + height * 0.55;
-        let mut rad = rng.range(1.05, 1.45);
-        for layer in 0..3 {
-            let color = scale_color(foliage, 1.0 - layer as f32 * 0.08);
-            mesh.add_foliage_cone(
-                Vec3::new(x, y, z),
-                Vec3::new(x, y + rad * 1.15, z),
-                rad,
-                14,
-                color,
-            );
-            y += rad * 0.62;
-            rad *= 0.68;
-        }
+    let foliage = scale_color([0.28, 0.48, 0.30], rng.range(0.85, 1.15));
+    let mut y = ground + height * 0.55;
+    let mut rad = rng.range(1.05, 1.45);
+    for layer in 0..3 {
+        let color = scale_color(foliage, 1.0 - layer as f32 * 0.08);
+        mesh.add_foliage_cone(
+            Vec3::new(x, y, z),
+            Vec3::new(x, y + rad * 1.15, z),
+            rad,
+            14,
+            color,
+        );
+        y += rad * 0.62;
+        rad *= 0.68;
+    }
+}
+
+fn add_broadleaf(mesh: &mut MeshBuilder, rng: &mut Rng, x: f32, z: f32, lod: bool) {
+    let ground = terrain_height(x, z);
+    let scale = rng.range(0.8, 1.25);
+    let lean = Vec3::new(rng.range(-0.12, 0.12), 0.0, rng.range(-0.08, 0.08));
+    let phase = rng.f32();
+    let greens = [
+        [0.30, 0.46, 0.20],
+        [0.36, 0.52, 0.24],
+        [0.26, 0.40, 0.18],
+        [0.42, 0.50, 0.16],
+        [0.24, 0.42, 0.30],
+    ];
+    let foliage = scale_color(greens[(rng.f32() * 5.0) as usize % 5], rng.range(0.88, 1.08));
+    let trunk = [0.40, 0.28, 0.18];
+    let height = rng.range(1.15, if lod { 2.2 } else { 2.6 }) * scale;
+    let trunk_h = height * rng.range(0.38, 0.52);
+    let base_r = rng.range(0.10, 0.16) * scale;
+    let fork = Vec3::new(x, ground + trunk_h * 0.72, z) + lean * trunk_h;
+    let crown_r = rng.range(0.7, 1.15) * scale * if lod { 1.35 } else { 1.0 };
+    let crown = Vec3::new(x, ground + trunk_h + crown_r * 0.35, z) + lean * height;
+    let top_y = crown.y + crown_r;
+
+    let saved_mat = mesh.material;
+    let saved_spec = mesh.specular;
+    let saved_wrap = mesh.wrap;
+    mesh.material = 5.0;
+    mesh.wrap = phase;
+    mesh.specular = 0.08;
+    mesh.add_smooth_cone(
+        Vec3::new(x, ground + 0.02, z),
+        Vec3::new(x, ground + trunk_h * 0.28, z) + lean * 0.15,
+        base_r * 1.9,
+        if lod { 6 } else { 8 },
+        trunk,
+    );
+    mesh.specular = 0.28;
+    mesh.add_cylinder(
+        Vec3::new(x, ground + trunk_h * 0.22, z),
+        fork,
+        base_r * 0.72,
+        if lod { 6 } else { 8 },
+        trunk,
+    );
+    let limbs = if lod { 2 } else { 2 + (rng.f32() > 0.45) as i32 };
+    mesh.specular = 0.45;
+    for _ in 0..limbs {
+        let ang = rng.range(0.0, std::f32::consts::TAU);
+        let reach = crown_r * rng.range(0.35, 0.7);
+        let tip = crown
+            + Vec3::new(ang.cos() * reach, rng.range(-0.1, 0.35) * crown_r, ang.sin() * reach);
+        mesh.add_smooth_cone(tip, fork, base_r * 0.28, 6, scale_color(trunk, 0.85));
+    }
+    mesh.material = saved_mat;
+    mesh.specular = saved_spec;
+    mesh.wrap = saved_wrap;
+
+    let blobs = if lod {
+        3
     } else {
-        let foliage = scale_color([0.36, 0.62, 0.28], rng.range(0.82, 1.12));
-        let crown = ground + height + 0.15;
-        mesh.add_foliage_ellipsoid(
-            Vec3::new(x, crown + 0.55, z),
+        4 + (rng.f32() * 3.0) as i32
+    };
+    for i in 0..blobs {
+        let ang = rng.range(0.0, std::f32::consts::TAU);
+        let dist = if i == 0 { 0.0 } else { crown_r * rng.range(0.15, 0.55) };
+        let center = crown
+            + Vec3::new(ang.cos() * dist, rng.range(-0.25, 0.35) * crown_r, ang.sin() * dist);
+        mesh.add_crown_blob(
+            center,
             Vec3::new(
-                rng.range(0.75, 1.05),
-                rng.range(0.6, 0.85),
-                rng.range(0.7, 1.0),
+                crown_r * rng.range(0.45, 0.75),
+                crown_r * rng.range(0.38, 0.62),
+                crown_r * rng.range(0.42, 0.7),
             ),
+            crown,
+            crown_r,
             foliage,
-        );
-        mesh.add_foliage_ellipsoid(
-            Vec3::new(x + 0.45, crown + 0.2, z + 0.1),
-            Vec3::new(0.55, 0.48, 0.5),
-            scale_color(foliage, 0.86),
-        );
-        mesh.add_foliage_ellipsoid(
-            Vec3::new(x - 0.35, crown + 0.28, z - 0.2),
-            Vec3::new(0.48, 0.42, 0.46),
-            scale_color(foliage, 1.08),
+            rng.f32() * 8.0,
+            ground,
+            top_y,
+            phase,
+            lod,
         );
     }
 }

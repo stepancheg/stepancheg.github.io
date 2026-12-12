@@ -692,7 +692,89 @@ impl MeshBuilder {
         }
     }
 
-    /// A conifer tier. The silhouette wobbles, and the lower edge is darker.
+    /// One lump of a broadleaf crown. Vertices are nudged by a seeded noise so the
+/// outline is irregular. The normal is mostly the blob's own, bent a little
+/// toward the crown so neighbouring lumps light as one mass.
+pub fn add_crown_blob(
+    &mut self,
+    center: Vec3,
+    radii: Vec3,
+    crown: Vec3,
+    crown_radius: f32,
+    color: [f32; 3],
+    seed: f32,
+    ground_y: f32,
+    top_y: f32,
+    phase: f32,
+    lod: bool,
+) {
+    let stacks = if lod { 3 } else { 5 };
+    let slices = if lod { 5 } else { 8 };
+    let amp = if lod { 0.10 } else { 0.18 };
+    let span = (top_y - ground_y).max(0.4);
+    let push_vert = |mesh: &mut Self, dir: Vec3| {
+        let nse = foliage_noise(dir.x + seed, dir.y * 1.3, dir.z - seed);
+        let lump = 1.0 + amp * nse;
+        let local = Vec3::new(dir.x * radii.x, dir.y * radii.y, dir.z * radii.z) * lump;
+        let position = center + local;
+        let blob_n = Vec3::new(dir.x / radii.x, dir.y / radii.y, dir.z / radii.z).normalize();
+        let crown_n = (position - crown).normalize_or_zero();
+        let normal = (blob_n * 0.42 + crown_n * 0.58).normalize();
+        let radial = ((position - crown).length() / crown_radius.max(0.25)).clamp(0.0, 1.15);
+        let under = (1.0 - dir.y).clamp(0.0, 2.0) * 0.5;
+        let ao = (0.40 + 0.62 * radial) * (1.0 - 0.34 * under);
+        let tint = scale_color(color, ao.clamp(0.32, 1.18));
+        let height = ((position.y - ground_y) / span).clamp(0.0, 1.0);
+        // Specular holds the wind weight, wrap holds the per-tree phase.
+        // The shader treats material 5 as foliage and ignores those as gloss.
+        let saved_mat = mesh.material;
+        let saved_spec = mesh.specular;
+        let saved_wrap = mesh.wrap;
+        mesh.material = 5.0;
+        mesh.specular = height;
+        mesh.wrap = phase;
+        let index = mesh.push(position, normal, tint);
+        mesh.material = saved_mat;
+        mesh.specular = saved_spec;
+        mesh.wrap = saved_wrap;
+        index
+    };
+    let north = push_vert(self, Vec3::Y);
+    let south = push_vert(self, -Vec3::Y);
+    let mut rings: Vec<Vec<u32>> = Vec::new();
+    for i in 1..stacks {
+        let phi = i as f32 / stacks as f32 * std::f32::consts::PI;
+        let mut ring = Vec::new();
+        for j in 0..slices {
+            let theta = j as f32 / slices as f32 * std::f32::consts::TAU;
+            let dir = Vec3::new(phi.sin() * theta.cos(), phi.cos(), phi.sin() * theta.sin());
+            ring.push(push_vert(self, dir));
+        }
+        rings.push(ring);
+    }
+    let n = slices as usize;
+    for j in 0..n {
+        let j1 = (j + 1) % n;
+        self.add_indexed_tri(north, rings[0][j1], rings[0][j], center);
+        if rings.len() > 0 {
+            let last = rings.len() - 1;
+            self.add_indexed_tri(south, rings[last][j], rings[last][j1], center);
+        }
+    }
+    for band in 0..rings.len().saturating_sub(1) {
+        for j in 0..n {
+            let j1 = (j + 1) % n;
+            let a = rings[band][j];
+            let b = rings[band][j1];
+            let c = rings[band + 1][j];
+            let d = rings[band + 1][j1];
+            self.add_indexed_tri(a, b, d, center);
+            self.add_indexed_tri(a, d, c, center);
+        }
+    }
+}
+
+/// A conifer tier. The silhouette wobbles, and the lower edge is darker.
     pub fn add_foliage_cone(
         &mut self,
         base: Vec3,

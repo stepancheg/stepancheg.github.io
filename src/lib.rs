@@ -496,6 +496,11 @@ impl App {
             camera: eye,
             fog: FOG_COLOR,
             cirrus_time: cirrus_time(self.unix_seconds),
+            wind: if self.input.borrow().reduced_motion {
+                0.0
+            } else {
+                1.0
+            },
         };
 
         if self.fine_pointer {
