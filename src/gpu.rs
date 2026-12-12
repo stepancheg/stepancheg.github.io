@@ -465,6 +465,16 @@ void main() {
             vec3 tint = pow(vec3(0.62, 0.74, 0.80), vec3(2.2));
             color = mix(tint, sky, fresnel * 0.55);
             frag_alpha = 0.12 + fresnel * 0.30;
+        } else if (u_mode < 0.5 && v_material.z > 5.5 && v_material.z < 6.5) {
+            vec3 n = n_lit;
+            float rip = sin(v_world.x * 1.6 + u_time * 0.7) * sin(v_world.z * 1.25 - u_time * 0.55);
+            n = normalize(n + vec3(rip, 0.0, cos(v_world.z * 1.05 + u_time * 0.45)) * 0.07);
+            vec3 view = normalize(u_camera - v_world);
+            float facing = clamp(dot(n, view), 0.0, 1.0);
+            float fresnel = 0.05 + 0.62 * pow(1.0 - facing, 4.0);
+            vec3 sky = pow(sky_srgb(clamp(reflect(-view, n).y, 0.0, 1.0)), vec3(2.2));
+            vec3 deep = pow(vec3(0.04, 0.14, 0.16), vec3(2.2));
+            color = mix(deep, sky, fresnel);
         } else if (u_mode < 0.5 && v_material.z > 0.5 && v_material.z < 1.5) {
             color = glass_color(normalize(v_normal), v_world);
         } else if (u_mode < 0.5) {

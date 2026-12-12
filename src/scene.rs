@@ -228,6 +228,7 @@ pub fn build_world() -> World {
     add_trees_and_flowers(&mut props);
     add_station(&mut props, &mut station_glass);
     add_town(&mut props);
+    add_river(&mut props);
     add_signals(&mut props);
 
     let wheel = build_wheel();
@@ -318,7 +319,27 @@ pub fn terrain_height(x: f32, z: f32) -> f32 {
     // base, so the plinth is neither buried in the rise toward the town nor
     // left standing over a gap. It fades out before the open fields.
     let pad = station_pad(x, z);
-    hills * corridor * (1.0 - town) * (1.0 - pad)
+    let base = hills * corridor * (1.0 - town) * (1.0 - pad);
+    // The river is cut out of the ground. The rails stay at their own height.
+    base - valley_drop(x, z)
+}
+
+/// Centre of the river. At the tracks it sits under the three-arch bridge.
+pub fn river_x(z: f32) -> f32 {
+    let wave = (z * 0.018).sin() * 8.0 + (z * 0.007 + 0.6).sin() * 4.2;
+    let at_tracks = (0.6_f32).sin() * 4.2;
+    -70.0 + wave - at_tracks
+}
+
+fn valley_drop(x: f32, z: f32) -> f32 {
+    let dx = (x - river_x(z)).abs();
+    let t = 1.0 - smoothstep(3.4, 14.0, dx);
+    let bowl = t * t * (3.0 - 2.0 * t);
+    bowl * 1.12
+}
+
+fn on_river(x: f32, z: f32) -> bool {
+    (x - river_x(z)).abs() < 7.5
 }
 
 /// 1 on the level ground around the station building and its forecourt.
@@ -498,7 +519,7 @@ fn reserved_ground(x: f32, z: f32) -> bool {
     if z.abs() < 8.0 || in_town(x, z) || on_station_approach(x, z) {
         return true;
     }
-    if (x + 70.0).abs() < 14.0 {
+    if on_river(x, z) {
         return true;
     }
     if (x - 26.0).abs() < 8.0 && z < -16.0 && z > -44.0 {
@@ -3943,6 +3964,175 @@ fn on_country_lane(x: f32, z: f32) -> bool {
     z < -43.0 && z > -156.0 && (x - lane_center(z)).abs() < 5.2
 }
 
+fn add_river(mesh: &mut MeshBuilder) {
+    let water_y = -0.78;
+    let saved = mesh.material;
+    mesh.material = 6.0;
+    let mut z: f32 = -156.0;
+    let step = 4.0_f32;
+    while z < 156.0 {
+        let z2 = (z + step).min(156.0_f32);
+        let x0 = river_x(z);
+        let x1 = river_x(z2);
+        let half = 2.7;
+        let y = water_y;
+        let a = Vec3::new(x0 - half, y, z);
+        let b = Vec3::new(x0 + half, y, z);
+        let c = Vec3::new(x1 + half, y, z2);
+        let d = Vec3::new(x1 - half, y, z2);
+        mesh.add_quad(a, b, c, d, [0.05, 0.16, 0.18], a - Vec3::Y);
+        z = z2;
+    }
+    mesh.material = saved;
+    add_river_bridge(mesh);
+    add_river_bank(mesh);
+}
+
+fn add_river_bridge(mesh: &mut MeshBuilder) {
+    let brick = [0.55, 0.22, 0.16];
+    let stone = [0.72, 0.70, 0.64];
+    let blue = [0.28, 0.32, 0.38];
+    let cx = river_x(0.0);
+    let span = 4.35;
+    let pier = 0.82;
+    let arches = 3;
+    let total = arches as f32 * span + (arches as f32 + 1.0) * pier;
+    let origin = cx - total * 0.5;
+    let z0 = -3.15;
+    let z1 = 3.15;
+    let spring = -0.50;
+    let crown = -0.05;
+    let deck_top = 0.0;
+    mesh.material = 3.0;
+    let mut x = origin;
+    for i in 0..=arches {
+        mesh.add_box(
+            Vec3::new(x + pier * 0.5, (deck_top + -1.2) * 0.5, 0.0),
+            Vec3::new(pier, deck_top - -1.2, z1 - z0),
+            brick,
+        );
+        mesh.material = 0.0;
+        mesh.add_box(
+            Vec3::new(x + pier * 0.5, -0.15, 0.0),
+            Vec3::new(pier + 0.06, 0.12, z1 - z0 + 0.08),
+            stone,
+        );
+        for sign in [-1.0_f32, 1.0] {
+            let face = if sign < 0.0 { z0 } else { z1 };
+            mesh.add_smooth_cone(
+                Vec3::new(x + pier * 0.5, -0.55, face),
+                Vec3::new(x + pier * 0.5, -0.55, face + sign * 0.85),
+                0.38,
+                7,
+                brick,
+            );
+        }
+        mesh.material = 3.0;
+        x += pier;
+        if i == arches {
+            break;
+        }
+        let bay0 = x;
+        let bay1 = x + span;
+        add_arch_ring(mesh, bay0, bay1, z0, z1, spring, crown, 0.42, blue);
+        mesh.material = 3.0;
+        mesh.add_box(
+            Vec3::new((bay0 + bay1) * 0.5, (crown + deck_top) * 0.5, 0.0),
+            Vec3::new(span, deck_top - crown, z1 - z0),
+            brick,
+        );
+        x = bay1;
+    }
+    mesh.material = 0.0;
+    mesh.add_box(
+        Vec3::new(cx, deck_top + 0.08, 0.0),
+        Vec3::new(total + 0.3, 0.16, z1 - z0 + 0.15),
+        stone,
+    );
+    for sign in [-1.0_f32, 1.0] {
+        mesh.material = 3.0;
+        mesh.add_box(
+            Vec3::new(cx, 0.28, sign * (z1 + 0.12)),
+            Vec3::new(total + 0.2, 0.42, 0.22),
+            brick,
+        );
+        mesh.material = 0.0;
+        mesh.add_box(
+            Vec3::new(cx, 0.52, sign * (z1 + 0.12)),
+            Vec3::new(total + 0.28, 0.10, 0.30),
+            stone,
+        );
+    }
+    mesh.material = 0.0;
+}
+
+fn add_arch_ring(
+    mesh: &mut MeshBuilder,
+    x0: f32,
+    x1: f32,
+    z0: f32,
+    z1: f32,
+    spring: f32,
+    crown: f32,
+    thick: f32,
+    color: [f32; 3],
+) {
+    let span = x1 - x0;
+    let rise = (crown - spring).max(0.05);
+    let half = span * 0.5;
+    let radius = (rise * rise + half * half) / (2.0 * rise);
+    let mid = (x0 + x1) * 0.5;
+    let cy = crown - radius;
+    let theta = (half / (radius - rise)).atan();
+    let segs = 8;
+    mesh.material = 0.0;
+    for i in 0..segs {
+        let t0 = -theta + (2.0 * theta) * (i as f32 / segs as f32);
+        let t1 = -theta + (2.0 * theta) * ((i + 1) as f32 / segs as f32);
+        let tm = (t0 + t1) * 0.5;
+        let r_mid = radius - thick * 0.45;
+        let px = mid + tm.sin() * r_mid;
+        let py = cy + tm.cos() * r_mid;
+        let tangent = Vec3::new(tm.cos(), -tm.sin(), 0.0);
+        let radial = Vec3::new(tm.sin(), tm.cos(), 0.0);
+        let chord = (t1 - t0).abs() * r_mid * 1.08;
+        mesh.add_oriented_box(
+            Vec3::new(px, py, 0.0),
+            tangent,
+            radial,
+            Vec3::Z,
+            Vec3::new(chord, thick, z1 - z0),
+            color,
+        );
+    }
+}
+
+fn add_river_bank(mesh: &mut MeshBuilder) {
+    let mut rng = Rng(0xB19E_5EED);
+    let reed = [0.25, 0.38, 0.18];
+    for &z in &[-28.0_f32, -12.0, 8.0, 22.0, 46.0, -48.0] {
+        for sign in [-1.0_f32, 1.0] {
+            let x = river_x(z) + sign * 4.6;
+            let y = terrain_height(x, z);
+            for _k in 0..5 {
+                let ox = x + rng.range(-0.4, 0.4);
+                let oz = z + rng.range(-0.5, 0.5);
+                let h = rng.range(0.35, 0.7);
+                mesh.add_cylinder(
+                    Vec3::new(ox, y, oz),
+                    Vec3::new(ox, y + h, oz),
+                    0.015,
+                    4,
+                    reed,
+                );
+            }
+            if z.abs() < 30.0 && sign < 0.0 {
+                add_broadleaf(mesh, &mut rng, x - sign * 1.2, z, false);
+            }
+        }
+    }
+}
+
 fn add_country_lane(mesh: &mut MeshBuilder) {
     let road = [0.38, 0.36, 0.33];
     let verge = [0.42, 0.50, 0.28];
@@ -5368,6 +5558,15 @@ mod tests {
         assert!(lane_center(-140.0).is_finite());
         assert!(on_country_lane(lane_center(-80.0), -80.0));
         assert!(!on_country_lane(8.0, -50.0), "the church is not on the lane");
+        assert!((river_x(0.0) + 70.0).abs() < 1.0);
+        assert!(
+            terrain_height(river_x(0.0), 0.0) < -0.6,
+            "the river bed is cut under the tracks"
+        );
+        assert!(
+            terrain_height(0.0, 0.0).abs() < 0.05,
+            "the tracks away from the river stay level"
+        );
     }
 
     #[test]
