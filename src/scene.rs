@@ -1612,6 +1612,7 @@ fn add_station(mesh: &mut MeshBuilder, glass: &mut MeshBuilder) {
         0.26,
         iron,
     );
+    add_station_clock(mesh);
 
     // Lamp, bench, and a name board on the open part of the platform,
     // in front of the building and back from the coping.
@@ -2159,6 +2160,64 @@ const HANDRAIL_HEIGHT: f32 = 0.40;
 
 fn bridge_green() -> [f32; 3] {
     [0.13, 0.28, 0.18]
+}
+
+/// Double-sided bracket clock under the main platform canopy. Dials face
+/// along the platform. The bottom of the case stays above a person's head.
+pub struct StationClock {
+    pub center: Vec3,
+    /// Dial radius. The case and bezel sit just inside and outside this.
+    pub radius: f32,
+    /// Distance from `center` to each dial face, along ±X.
+    pub face: f32,
+}
+
+pub fn station_clock() -> StationClock {
+    let inner = platform_inner_edge(TRACK_Z[1]);
+    StationClock {
+        // Beside the column line, so a view along the platform is not a post.
+        center: Vec3::new(-3.1, PLATFORM_TOP + 1.16, inner - 0.88),
+        radius: 0.20,
+        face: 0.072,
+    }
+}
+
+fn add_station_clock(mesh: &mut MeshBuilder) {
+    let clock = station_clock();
+    let c = clock.center;
+    let iron = [0.12, 0.13, 0.14];
+    let case = [0.08, 0.13, 0.10];
+    let saved = mesh.specular;
+    mesh.specular = 0.08;
+    let half = 0.042;
+    mesh.add_cylinder(
+        c - Vec3::X * half,
+        c + Vec3::X * half,
+        clock.radius * 0.86,
+        28,
+        case,
+    );
+    for sign in [-1.0_f32, 1.0] {
+        let neck = c + Vec3::X * sign * (half - 0.004);
+        let rim = c + Vec3::X * sign * (clock.face - 0.010);
+        mesh.add_cylinder(neck, rim, clock.radius * 1.06, 28, [0.06, 0.07, 0.08]);
+    }
+    let soffit = PLATFORM_TOP + 2.50;
+    let plate = Vec3::new(c.x, soffit - 0.025, c.z);
+    mesh.add_box(plate, Vec3::new(0.20, 0.04, 0.20), iron);
+    let rod_top = plate - Vec3::Y * 0.03;
+    let rod_bot = Vec3::new(c.x, c.y + clock.radius * 1.06 + 0.02, c.z);
+    mesh.add_cylinder(rod_top, rod_bot, 0.016, 12, iron);
+    for sz in [-0.07_f32, 0.07] {
+        mesh.add_cylinder(
+            Vec3::new(c.x, plate.y - 0.01, c.z + sz),
+            Vec3::new(c.x, rod_bot.y + 0.22, c.z),
+            0.009,
+            8,
+            iron,
+        );
+    }
+    mesh.specular = saved;
 }
 
 fn add_newel(mesh: &mut MeshBuilder, foot: Vec3, top_y: f32, color: [f32; 3]) {
@@ -4920,6 +4979,20 @@ mod tests {
             "the court in front of the door is kept clear"
         );
         assert!(!on_station_approach(12.0, -10.5));
+    }
+
+    #[test]
+    fn station_clock_hangs_clear_of_heads() {
+        let clock = station_clock();
+        let bottom = clock.center.y - clock.radius;
+        assert!(
+            bottom > PLATFORM_TOP + 0.779,
+            "clock bottom {bottom} should clear a person's head"
+        );
+        assert!(clock.center.y + clock.radius < PLATFORM_TOP + 2.45);
+        assert!((clock.radius - 0.20).abs() < 0.001);
+        let inner = platform_inner_edge(TRACK_Z[1]);
+        assert!((clock.center.z - (inner - 0.88)).abs() < 1e-3);
     }
 
     #[test]

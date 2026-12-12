@@ -23,7 +23,7 @@ use web_sys::{
 use crate::geom::MeshBuilder;
 use crate::gpu::{FrameUniforms, GpuMesh, Renderer};
 use crate::scene::{
-    block_occupied, block_signals, cycle_offset, nameboard_faces,
+    block_occupied, block_signals, cycle_offset, nameboard_faces, station_clock,
     puff_appearance, smoke_clearance, wagon_offset, wagon_order, Service, SmokePuff, Traffic,
     TrainAsset, WheelSpec, FOG_COLOR,
     NAMEBOARD_H, NAMEBOARD_W, SIM_CYCLE,
@@ -98,6 +98,11 @@ struct App {
     entrance: GpuMesh,
     entrance_tex: WebGlTexture,
     hall_signs: [(GpuMesh, WebGlTexture); 2],
+    clock_dial: GpuMesh,
+    clock_tex: WebGlTexture,
+    clock_hour: GpuMesh,
+    clock_minute: GpuMesh,
+    clock_second: GpuMesh,
     trains: Vec<Train>,
     traffic: Traffic,
     input: Rc<RefCell<Input>>,
@@ -221,6 +226,11 @@ fn boot() -> Result<(), JsValue> {
             renderer.upload_canvas_texture(&bake_hall_sign("TO THE TRAINS", 1024, 124)?)?,
         ),
     ];
+    let clock_dial = clock_dial_mesh(&renderer)?;
+    let clock_tex = renderer.upload_canvas_texture(&bake_clock_dial()?)?;
+    let clock_hour = renderer.upload(&clock_hand(0.11, 0.022, 0.006, [0.05, 0.05, 0.06]))?;
+    let clock_minute = renderer.upload(&clock_hand(0.16, 0.014, 0.005, [0.05, 0.05, 0.06]))?;
+    let clock_second = renderer.upload(&clock_hand(0.175, 0.006, 0.004, [0.72, 0.10, 0.08]))?;
 
     // Integrate from the start of this cycle so smoke, freight, and signals
     // already match the clock on the first frame.
@@ -256,6 +266,11 @@ fn boot() -> Result<(), JsValue> {
         entrance,
         entrance_tex,
         hall_signs,
+        clock_dial,
+        clock_tex,
+        clock_hour,
+        clock_minute,
+        clock_second,
         trains,
         traffic,
         input,
@@ -437,6 +452,11 @@ impl App {
             for (mesh, tex) in &self.hall_signs {
                 self.renderer.draw_textured(mesh, tex, &uniforms.view_proj);
             }
+            self.renderer
+                .draw_textured(&self.clock_dial, &self.clock_tex, &uniforms.view_proj);
+            self.draw_clock_hands(false, uniforms);
+        } else {
+            self.draw_clock_hands(true, uniforms);
         }
 
         for train in &self.trains {
@@ -483,6 +503,44 @@ impl App {
             self.draw_cumulus(uniforms);
             self.draw_smoke(uniforms);
             self.draw_signals(uniforms);
+        }
+    }
+
+    fn draw_clock_hands(&self, shadow: bool, uniforms: &FrameUniforms) {
+        let now = js_sys::Date::new_0();
+        let secs = now.get_seconds() as f32 + now.get_milliseconds() as f32 / 1000.0;
+        let mins = now.get_minutes() as f32 + secs / 60.0;
+        let hours = (now.get_hours() as f32) % 12.0 + mins / 60.0;
+        let tau = std::f32::consts::TAU;
+        let angles = [hours / 12.0 * tau, mins / 60.0 * tau, secs / 60.0 * tau];
+        let meshes = [&self.clock_hour, &self.clock_minute, &self.clock_second];
+        let gaps = [0.010_f32, 0.018, 0.026];
+        let clock = station_clock();
+        if !shadow {
+            let _ = self.canvas.set_attribute(
+                "data-clock",
+                &format!(
+                    "{:02}:{:02}:{:06.3}",
+                    now.get_hours() as i32,
+                    now.get_minutes() as i32,
+                    secs
+                ),
+            );
+        }
+        for sign in [-1.0_f32, 1.0] {
+            // +X face is seen looking toward −X, so clockwise is −rotation about X.
+            let sense = if sign > 0.0 { -1.0 } else { 1.0 };
+            for i in 0..3 {
+                let pivot = clock.center + Vec3::X * sign * (clock.face + gaps[i]);
+                let model = Mat4::from_translation(pivot) * Mat4::from_rotation_x(sense * angles[i]);
+                if shadow {
+                    let mvp = uniforms.light_vp * model;
+                    self.renderer.draw_depth(meshes[i], &mvp);
+                } else {
+                    self.renderer
+                        .draw_color(meshes[i], &model, &uniforms.view_proj, 0.0);
+                }
+            }
         }
     }
 
@@ -1013,6 +1071,83 @@ fn bake_hall_sign(text: &str, width: u32, height: u32) -> Result<HtmlCanvasEleme
     );
     paint_capitals(&ctx, text, w * 0.5, h * 0.52, (h * 0.46) as i32)?;
     Ok(canvas)
+}
+
+fn bake_clock_dial() -> Result<HtmlCanvasElement, JsValue> {
+    let (canvas, ctx) = new_canvas(1024, 1024)?;
+    let c = 512.0;
+    ctx.set_fill_style_str("#f3efe4");
+    ctx.begin_path();
+    ctx.arc(c, c, 500.0, 0.0, std::f64::consts::TAU)?;
+    ctx.fill();
+    ctx.set_stroke_style_str("#141414");
+    ctx.set_line_width(18.0);
+    ctx.stroke();
+    let numerals = [
+        "XII", "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X", "XI",
+    ];
+    ctx.set_fill_style_str("#141414");
+    ctx.set_text_align("center");
+    ctx.set_text_baseline("middle");
+    ctx.set_font("bold 72px \"Times New Roman\", Georgia, serif");
+    for i in 0..60 {
+        let theta = i as f64 / 60.0 * std::f64::consts::TAU;
+        let outer = 468.0;
+        let inner = if i % 5 == 0 { 400.0 } else { 438.0 };
+        ctx.set_line_width(if i % 5 == 0 { 10.0 } else { 4.0 });
+        ctx.begin_path();
+        ctx.move_to(c + theta.sin() * inner, c - theta.cos() * inner);
+        ctx.line_to(c + theta.sin() * outer, c - theta.cos() * outer);
+        ctx.stroke();
+    }
+    for (i, numeral) in numerals.iter().enumerate() {
+        let theta = i as f64 / 12.0 * std::f64::consts::TAU;
+        ctx.fill_text(numeral, c + theta.sin() * 330.0, c - theta.cos() * 330.0)?;
+    }
+    ctx.begin_path();
+    ctx.arc(c, c, 16.0, 0.0, std::f64::consts::TAU)?;
+    ctx.fill();
+    Ok(canvas)
+}
+
+fn clock_dial_mesh(renderer: &Renderer) -> Result<GpuMesh, JsValue> {
+    let clock = station_clock();
+    let mut vertices = Vec::new();
+    let mut indices = Vec::new();
+    let sides = 48u32;
+    for sign in [-1.0_f32, 1.0] {
+        let right = Vec3::new(0.0, 0.0, -sign);
+        let normal = Vec3::X * sign;
+        let center = clock.center + normal * clock.face;
+        let base = (vertices.len() / 8) as u32;
+        vertices.extend_from_slice(&[
+            center.x, center.y, center.z, normal.x, normal.y, normal.z, 0.5, 0.5,
+        ]);
+        for i in 0..sides {
+            let theta = i as f32 / sides as f32 * std::f32::consts::TAU;
+            let dir = Vec3::Y * theta.cos() + right * theta.sin();
+            let p = center + dir * clock.radius;
+            let u = 0.5 + theta.sin() * 0.46;
+            let v = 0.5 + theta.cos() * 0.46;
+            vertices.extend_from_slice(&[p.x, p.y, p.z, normal.x, normal.y, normal.z, u, v]);
+        }
+        for i in 0..sides {
+            let a = base + 1 + i;
+            let b = base + 1 + (i + 1) % sides;
+            indices.extend_from_slice(&[base, b, a]);
+        }
+    }
+    renderer.upload_uv(&vertices, &indices)
+}
+
+fn clock_hand(length: f32, width: f32, thick: f32, color: [f32; 3]) -> crate::geom::MeshData {
+    let mut mesh = MeshBuilder::new();
+    mesh.add_box(
+        Vec3::new(0.0, length * 0.46, 0.0),
+        Vec3::new(thick, length, width),
+        color,
+    );
+    mesh.finish()
 }
 
 fn sign_mesh(renderer: &Renderer, boards: &[scene::SignBoard]) -> Result<GpuMesh, JsValue> {
