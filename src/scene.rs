@@ -151,6 +151,12 @@ struct StationMetrics {
     lamp: Vec3,
 }
 
+/// Three equal bays. The middle one is the door, and both floors use it.
+fn station_bay_x(door_x: f32) -> [f32; 3] {
+    const PITCH: f32 = 2.15;
+    [door_x - PITCH, door_x, door_x + PITCH]
+}
+
 fn station_metrics() -> StationMetrics {
     let inner = platform_inner_edge(TRACK_Z[1]);
     let bx = -0.6;
@@ -308,7 +314,27 @@ pub fn terrain_height(x: f32, z: f32) -> f32 {
     let town_near = smoothstep(-13.0, -17.5, z);
     let town_far = 1.0 - smoothstep(-50.0, -62.0, z);
     let town = town_x * town_near * town_far;
-    hills * corridor * (1.0 - town)
+    // The plot around the station is held at the same level as the platform
+    // base, so the plinth is neither buried in the rise toward the town nor
+    // left standing over a gap. It fades out before the open fields.
+    let pad = station_pad(x, z);
+    hills * corridor * (1.0 - town) * (1.0 - pad)
+}
+
+/// 1 on the level ground around the station building and its forecourt.
+fn station_pad(x: f32, z: f32) -> f32 {
+    let across = 1.0 - smoothstep(8.5, 15.5, (x + 0.6).abs());
+    let from_platform = smoothstep(-5.8, -7.4, z);
+    let into_town = 1.0 - smoothstep(-17.0, -21.5, z);
+    across * from_platform * into_town
+}
+
+/// Forecourt paving and the path that joins it to the high street.
+fn on_station_approach(x: f32, z: f32) -> bool {
+    let m = station_metrics();
+    let court = (x - m.door_x).abs() < 4.6 && z < -7.2 && z > -13.5;
+    let path = (x - m.door_x).abs() < 2.4 && z <= -12.2 && z > -15.2;
+    court || path
 }
 
 fn in_town(x: f32, z: f32) -> bool {
@@ -415,7 +441,7 @@ fn add_trees_and_flowers(mesh: &mut MeshBuilder) {
         attempts += 1;
         let x = rng.range(-46.0, 46.0);
         let z = rng.range(-46.0, 46.0);
-        if z.abs() < 7.4 || in_town(x, z) {
+        if z.abs() < 7.4 || in_town(x, z) || on_station_approach(x, z) {
             continue;
         }
         if spots
@@ -431,7 +457,7 @@ fn add_trees_and_flowers(mesh: &mut MeshBuilder) {
     for _ in 0..26 {
         let x = rng.range(-40.0, 40.0);
         let z = rng.range(-40.0, 40.0);
-        if z.abs() < 6.6 || z.abs() > 16.0 || in_town(x, z) {
+        if z.abs() < 6.6 || z.abs() > 16.0 || in_town(x, z) || on_station_approach(x, z) {
             continue;
         }
         add_bush(mesh, &mut rng, x, z);
@@ -440,7 +466,7 @@ fn add_trees_and_flowers(mesh: &mut MeshBuilder) {
     for _ in 0..90 {
         let x = rng.range(-38.0, 38.0);
         let z = rng.range(-38.0, 38.0);
-        if on_track_bed(z) || in_town(x, z) {
+        if on_track_bed(z) || in_town(x, z) || on_station_approach(x, z) {
             continue;
         }
         add_flower(mesh, &mut rng, x, z);
@@ -449,7 +475,7 @@ fn add_trees_and_flowers(mesh: &mut MeshBuilder) {
     for _ in 0..12 {
         let x = rng.range(-34.0, 34.0);
         let z = rng.range(-34.0, 34.0);
-        if z.abs() < 7.2 || in_town(x, z) {
+        if z.abs() < 7.2 || in_town(x, z) || on_station_approach(x, z) {
             continue;
         }
         let y = terrain_height(x, z);
@@ -910,6 +936,9 @@ fn add_station_shell(
         y1: door_y1,
     };
     mesh.material = 3.0;
+    // Same three centres on both elevations, so each upper window sits on
+    // the door or window below it.
+    let bays = station_bay_x(m.door_x);
     // Platform-side sashes, same openings as the glass drawn on that face.
     let front_low = |cx: f32| Opening {
         x0: cx - 0.33,
@@ -933,11 +962,7 @@ fn add_station_shell(
         y0 + 1.85,
         m.front_z - thick * 0.5,
         thick,
-        &[
-            front_low(m.bx - 2.1),
-            opening,
-            front_low(m.bx + 1.55),
-        ],
+        &[front_low(bays[0]), opening, front_low(bays[2])],
         brick,
     );
     add_pierced_wall(
@@ -948,11 +973,7 @@ fn add_station_shell(
         y1,
         m.front_z - thick * 0.5,
         thick,
-        &[
-            front_up(m.bx - 2.1),
-            front_up(m.bx - 0.15),
-            front_up(m.bx + 1.45),
-        ],
+        &[front_up(bays[0]), front_up(bays[1]), front_up(bays[2])],
         brick,
     );
     let win_w = 0.70;
@@ -977,11 +998,7 @@ fn add_station_shell(
         back_low_y1,
         m.back_z + thick * 0.5,
         thick,
-        &[
-            lower(m.door_x - 2.15),
-            opening,
-            lower(m.door_x + 2.15),
-        ],
+        &[lower(bays[0]), opening, lower(bays[2])],
         brick,
     );
     add_pierced_wall(
@@ -992,11 +1009,7 @@ fn add_station_shell(
         y1,
         m.back_z + thick * 0.5,
         thick,
-        &[
-            upper(m.door_x - 2.15),
-            upper(m.door_x),
-            upper(m.door_x + 2.15),
-        ],
+        &[upper(bays[0]), upper(bays[1]), upper(bays[2])],
         brick,
     );
     mesh.add_box(
@@ -1015,8 +1028,10 @@ fn add_station_shell(
     mesh.material = 3.15;
     let door_gap = (opening.x0 - 0.05, opening.x1 + 0.05);
     let win_gap = |cx: f32, half: f32| (cx - half, cx + half);
+    // Bottom of the course sits a couple of centimetres into the platform
+    // so the plinth meets the paving with no crack and no shared face.
     add_course(
-        mesh, x0, x1, m.back_z, m.front_z, y0 + 0.22, 0.40, 0.045, &[door_gap], plinth,
+        mesh, x0, x1, m.back_z, m.front_z, y0 + 0.16, 0.44, 0.045, &[door_gap], plinth,
     );
     mesh.material = 3.0;
     add_course(
@@ -1029,11 +1044,9 @@ fn add_station_shell(
         0.22,
         0.032,
         &[
-            win_gap(m.bx - 2.1, 0.40),
-            win_gap(m.door_x - 2.15, 0.42),
+            win_gap(bays[0], 0.42),
             door_gap,
-            win_gap(m.door_x + 2.15, 0.42),
-            win_gap(m.bx + 1.55, 0.40),
+            win_gap(bays[2], 0.42),
         ],
         yellow,
     );
@@ -1047,12 +1060,9 @@ fn add_station_shell(
         0.18,
         0.032,
         &[
-            win_gap(m.bx - 2.1, 0.40),
-            win_gap(m.door_x - 2.15, 0.38),
-            win_gap(m.bx - 0.15, 0.40),
-            win_gap(m.door_x, 0.38),
-            win_gap(m.bx + 1.45, 0.40),
-            win_gap(m.door_x + 2.15, 0.38),
+            win_gap(bays[0], 0.40),
+            win_gap(bays[1], 0.40),
+            win_gap(bays[2], 0.40),
         ],
         yellow,
     );
@@ -1110,7 +1120,7 @@ fn add_station_shell(
     );
 
     let frame = [0.90, 0.88, 0.82];
-    for cx in [m.door_x - 2.15, m.door_x + 2.15] {
+    for cx in [bays[0], bays[2]] {
         add_sash_opening(
             mesh,
             glass,
@@ -1124,7 +1134,7 @@ fn add_station_shell(
             frame,
         );
     }
-    for cx in [m.door_x - 2.15, m.door_x, m.door_x + 2.15] {
+    for cx in bays {
         add_sash_opening(
             mesh,
             glass,
@@ -1283,25 +1293,26 @@ fn add_booking_hall(
         y0: y_a,
         y1: y_b,
     };
+    let bays = station_bay_x(m.door_x);
     let front_low = [
-        sash(m.bx - 2.1, m.floor_y + 0.75, m.floor_y + 1.55),
+        sash(bays[0], m.floor_y + 0.75, m.floor_y + 1.55),
         door_low,
-        sash(m.bx + 1.55, m.floor_y + 0.75, m.floor_y + 1.55),
+        sash(bays[2], m.floor_y + 0.75, m.floor_y + 1.55),
     ];
     let front_up = [
-        sash(m.bx - 2.1, m.floor_y + 1.95, m.floor_y + 2.75),
-        sash(m.bx - 0.15, m.floor_y + 1.95, m.floor_y + 2.75),
-        sash(m.bx + 1.45, m.floor_y + 1.95, m.floor_y + 2.75),
+        sash(bays[0], m.floor_y + 1.95, m.floor_y + 2.75),
+        sash(bays[1], m.floor_y + 1.95, m.floor_y + 2.75),
+        sash(bays[2], m.floor_y + 1.95, m.floor_y + 2.75),
     ];
     let back_low = [
-        sash(m.door_x - 2.15, m.floor_y + 0.55, m.floor_y + 1.85),
+        sash(bays[0], m.floor_y + 0.55, m.floor_y + 1.85),
         door_low,
-        sash(m.door_x + 2.15, m.floor_y + 0.55, m.floor_y + 1.85),
+        sash(bays[2], m.floor_y + 0.55, m.floor_y + 1.85),
     ];
     let back_up = [
-        sash(m.door_x - 2.15, m.floor_y + 2.15, m.floor_y + 3.00),
-        sash(m.door_x, m.floor_y + 2.15, m.floor_y + 3.00),
-        sash(m.door_x + 2.15, m.floor_y + 2.15, m.floor_y + 3.00),
+        sash(bays[0], m.floor_y + 2.15, m.floor_y + 3.00),
+        sash(bays[1], m.floor_y + 2.15, m.floor_y + 3.00),
+        sash(bays[2], m.floor_y + 2.15, m.floor_y + 3.00),
     ];
     add_pierced_wall(mesh, ix0, ix1, y0, dado, iz1, lining, &front_low, cream);
     add_pierced_wall(
@@ -1478,18 +1489,13 @@ fn add_station(mesh: &mut MeshBuilder, glass: &mut MeshBuilder) {
     let wall_face = bz + bd * 0.5;
     let sash_frame = [0.90, 0.88, 0.82];
     mesh.material = 0.0;
-    for (wx, wy) in [
-        (-2.1, 2.35),
-        (-0.15, 2.35),
-        (1.45, 2.35),
-        (-2.1, 1.15),
-        (1.55, 1.15),
-    ] {
+    let bays = station_bay_x(metrics.door_x);
+    for (i, &x) in bays.iter().enumerate() {
         add_sash_opening(
             mesh,
             glass,
-            bx + wx,
-            platform_top + wy,
+            x,
+            platform_top + 2.35,
             wall_face,
             1.0,
             0.66,
@@ -1497,6 +1503,20 @@ fn add_station(mesh: &mut MeshBuilder, glass: &mut MeshBuilder) {
             stone,
             sash_frame,
         );
+        if i != 1 {
+            add_sash_opening(
+                mesh,
+                glass,
+                x,
+                platform_top + 1.15,
+                wall_face,
+                1.0,
+                0.66,
+                0.80,
+                stone,
+                sash_frame,
+            );
+        }
     }
     // A shelf in the corner, so the left-hand platform window looks into a room.
     let shelf_x = bx - bw * 0.5 + 0.55;
@@ -1530,8 +1550,9 @@ fn add_station(mesh: &mut MeshBuilder, glass: &mut MeshBuilder) {
         Some(brick),
     );
     mesh.material = 3.0;
-    // Chimney stacks and pots.
-    for cx in [bx - 2.2, bx + 2.0] {
+    // Stacks sit in the piers between the bays, clear of the windows.
+    let stacks = station_bay_x(metrics.door_x);
+    for cx in [(stacks[0] + stacks[1]) * 0.5, (stacks[1] + stacks[2]) * 0.5] {
         mesh.add_box(
             Vec3::new(cx, y_ridge + 0.45, bz),
             Vec3::new(0.42, 1.15, 0.42),
@@ -3442,23 +3463,111 @@ pub fn block_occupied(front: f32, rear: f32, signal_x: f32, clear_x: f32, direct
     }
 }
 
+/// Flagstones in front of the entrance, and a kerbed path to the high street.
+/// The slabs sit above the graded ground so the two surfaces do not fight.
+fn add_station_approach(mesh: &mut MeshBuilder, road: [f32; 3], kerb: [f32; 3]) {
+    let m = station_metrics();
+    let step_run = 0.30;
+    let last = m.back_z - 1.15 - 3.0 * step_run;
+    let x0 = m.door_x - 3.7;
+    let x1 = m.door_x + 3.7;
+    // Cover the bottom nosing and a short landing in front of it.
+    let z_steps = last - step_run * 0.48 - 0.18;
+    let z_far = -12.85;
+    let joint = [0.40, 0.38, 0.35];
+    mesh.add_box(
+        Vec3::new((x0 + x1) * 0.5, 0.022, (z_steps + z_far) * 0.5),
+        Vec3::new(x1 - x0, 0.028, z_steps - z_far),
+        joint,
+    );
+    let cols = 8;
+    let rows = 7;
+    let pitch_x = (x1 - x0) / cols as f32;
+    let pitch_z = (z_steps - z_far) / rows as f32;
+    let gap = 0.04;
+    for row in 0..rows {
+        for col in 0..cols {
+            let cx = x0 + (col as f32 + 0.5) * pitch_x;
+            let cz = z_far + (row as f32 + 0.5) * pitch_z;
+            let n = hash2(cx * 1.7, cz * 1.7);
+            let color = lerp([0.54, 0.51, 0.46], [0.69, 0.65, 0.58], n);
+            mesh.add_box(
+                Vec3::new(cx, 0.052, cz),
+                Vec3::new(pitch_x - gap, 0.032, pitch_z - gap),
+                color,
+            );
+        }
+    }
+    let kerb_h = 0.055;
+    let kerb_y = 0.062;
+    let kerb_w = 0.16;
+    // Sides, and the street end broken where the path leaves.
+    mesh.add_box(
+        Vec3::new(x0 - kerb_w * 0.35, kerb_y, (z_steps + z_far) * 0.5),
+        Vec3::new(kerb_w, kerb_h, z_steps - z_far + kerb_w),
+        kerb,
+    );
+    mesh.add_box(
+        Vec3::new(x1 + kerb_w * 0.35, kerb_y, (z_steps + z_far) * 0.5),
+        Vec3::new(kerb_w, kerb_h, z_steps - z_far + kerb_w),
+        kerb,
+    );
+    let path_half = 1.55;
+    let opening0 = m.door_x - path_half - 0.08;
+    let opening1 = m.door_x + path_half + 0.08;
+    let end_z = z_far - kerb_w * 0.45;
+    mesh.add_box(
+        Vec3::new((x0 + opening0) * 0.5, kerb_y, end_z),
+        Vec3::new(opening0 - x0, kerb_h, kerb_w),
+        kerb,
+    );
+    mesh.add_box(
+        Vec3::new((opening1 + x1) * 0.5, kerb_y, end_z),
+        Vec3::new(x1 - opening1, kerb_h, kerb_w),
+        kerb,
+    );
+    // Short returns beside the steps, so the near edge is finished.
+    let step_half = 1.15;
+    let near_z = z_steps + kerb_w * 0.35;
+    mesh.add_box(
+        Vec3::new((x0 + (m.door_x - step_half)) * 0.5, kerb_y, near_z),
+        Vec3::new((m.door_x - step_half) - x0, kerb_h, kerb_w),
+        kerb,
+    );
+    mesh.add_box(
+        Vec3::new(((m.door_x + step_half) + x1) * 0.5, kerb_y, near_z),
+        Vec3::new(x1 - (m.door_x + step_half), kerb_h, kerb_w),
+        kerb,
+    );
+
+    // Approach road, from under the forecourt edge to under the street kerb.
+    let path_x0 = m.door_x - path_half;
+    let path_x1 = m.door_x + path_half;
+    let path_z0 = -14.52;
+    let path_z1 = z_far + 0.18;
+    mesh.add_box(
+        Vec3::new(m.door_x, 0.030, (path_z0 + path_z1) * 0.5),
+        Vec3::new(path_x1 - path_x0, 0.040, path_z1 - path_z0),
+        road,
+    );
+    let path_kerb_y = 0.050;
+    for side in [-1.0_f32, 1.0] {
+        let edge = if side < 0.0 { path_x0 } else { path_x1 };
+        mesh.add_box(
+            Vec3::new(edge + side * kerb_w * 0.35, path_kerb_y, (path_z0 + path_z1) * 0.5),
+            Vec3::new(kerb_w, 0.045, path_z1 - path_z0),
+            kerb,
+        );
+    }
+}
+
 fn add_town(mesh: &mut MeshBuilder) {
     let mut rng = Rng(0x00BA_4E51);
     let road = [0.33, 0.32, 0.31];
     let kerb = [0.74, 0.72, 0.67];
     let pave = [0.70, 0.67, 0.62];
 
-    // Forecourt behind the building, then a short approach to the high street.
-    mesh.add_box(
-        Vec3::new(-0.6, 0.025, -11.5),
-        Vec3::new(14.0, 0.05, 4.4),
-        pave,
-    );
-    mesh.add_box(
-        Vec3::new(-0.6, 0.03, -15.0),
-        Vec3::new(4.6, 0.06, 4.8),
-        road,
-    );
+    add_station_approach(mesh, road, kerb);
     // High street, parallel to the railway and in front of the terraces.
     mesh.add_box(
         Vec3::new(0.0, 0.03, -16.8),
@@ -4765,6 +4874,35 @@ mod tests {
         );
         assert!(!in_town(0.0, TRACK_Z[1]), "the roads must not cover the tracks");
         assert!(in_town(0.0, -24.0));
+    }
+
+    #[test]
+    fn the_station_plot_meets_the_building_at_ground_level() {
+        assert!(
+            terrain_height(-0.4, -8.7).abs() < 0.02,
+            "the ground under the entrance steps should be level"
+        );
+        assert!(
+            terrain_height(-0.4, -11.2).abs() < 0.02,
+            "the forecourt should not sit in a rise"
+        );
+        assert!(
+            terrain_height(2.5, -7.8).abs() < 0.02,
+            "the ground beside the building should meet the plinth"
+        );
+        assert!(
+            terrain_height(36.0, -10.0).abs() > 0.05,
+            "fields away from the station should still roll"
+        );
+        assert!((PLATFORM_TOP - 0.62).abs() < 1e-6);
+        let bays = station_bay_x(station_metrics().door_x);
+        assert!((bays[1] - station_metrics().door_x).abs() < 1e-4);
+        assert!(((bays[1] - bays[0]) - (bays[2] - bays[1])).abs() < 1e-4);
+        assert!(
+            on_station_approach(-0.4, -10.5),
+            "the court in front of the door is kept clear"
+        );
+        assert!(!on_station_approach(12.0, -10.5));
     }
 
     #[test]
