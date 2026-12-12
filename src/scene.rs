@@ -910,15 +910,49 @@ fn add_station_shell(
         y1: door_y1,
     };
     mesh.material = 3.0;
+    // Platform-side sashes, same openings as the glass drawn on that face.
+    let front_low = |cx: f32| Opening {
+        x0: cx - 0.33,
+        x1: cx + 0.33,
+        y0: y0 + 0.75,
+        y1: y0 + 1.55,
+    };
+    let front_up = |cx: f32| Opening {
+        x0: cx - 0.33,
+        x1: cx + 0.33,
+        y0: y0 + 1.95,
+        y1: y0 + 2.75,
+    };
+    // Split at the door head so an upper sash above the door does not share
+    // an x-range with the doorway in one wall.
     add_pierced_wall(
         mesh,
         x0,
         x1,
         y0,
+        y0 + 1.85,
+        m.front_z - thick * 0.5,
+        thick,
+        &[
+            front_low(m.bx - 2.1),
+            opening,
+            front_low(m.bx + 1.55),
+        ],
+        brick,
+    );
+    add_pierced_wall(
+        mesh,
+        x0,
+        x1,
+        y0 + 1.85,
         y1,
         m.front_z - thick * 0.5,
         thick,
-        &[opening],
+        &[
+            front_up(m.bx - 2.1),
+            front_up(m.bx - 0.15),
+            front_up(m.bx + 1.45),
+        ],
         brick,
     );
     let win_w = 0.70;
@@ -995,9 +1029,11 @@ fn add_station_shell(
         0.22,
         0.032,
         &[
+            win_gap(m.bx - 2.1, 0.40),
             win_gap(m.door_x - 2.15, 0.42),
             door_gap,
             win_gap(m.door_x + 2.15, 0.42),
+            win_gap(m.bx + 1.55, 0.40),
         ],
         yellow,
     );
@@ -1011,8 +1047,11 @@ fn add_station_shell(
         0.18,
         0.032,
         &[
+            win_gap(m.bx - 2.1, 0.40),
             win_gap(m.door_x - 2.15, 0.38),
+            win_gap(m.bx - 0.15, 0.40),
             win_gap(m.door_x, 0.38),
+            win_gap(m.bx + 1.45, 0.40),
             win_gap(m.door_x + 2.15, 0.38),
         ],
         yellow,
@@ -1238,28 +1277,76 @@ fn add_booking_hall(
         y1: door.y1,
         ..door
     };
-    add_pierced_wall(mesh, ix0, ix1, y0, dado, iz1, lining, &[door_low], cream);
+    let sash = |cx: f32, y_a: f32, y_b: f32| Opening {
+        x0: cx - 0.33,
+        x1: cx + 0.33,
+        y0: y_a,
+        y1: y_b,
+    };
+    let front_low = [
+        sash(m.bx - 2.1, m.floor_y + 0.75, m.floor_y + 1.55),
+        door_low,
+        sash(m.bx + 1.55, m.floor_y + 0.75, m.floor_y + 1.55),
+    ];
+    let front_up = [
+        sash(m.bx - 2.1, m.floor_y + 1.95, m.floor_y + 2.75),
+        sash(m.bx - 0.15, m.floor_y + 1.95, m.floor_y + 2.75),
+        sash(m.bx + 1.45, m.floor_y + 1.95, m.floor_y + 2.75),
+    ];
+    let back_low = [
+        sash(m.door_x - 2.15, m.floor_y + 0.55, m.floor_y + 1.85),
+        door_low,
+        sash(m.door_x + 2.15, m.floor_y + 0.55, m.floor_y + 1.85),
+    ];
+    let back_up = [
+        sash(m.door_x - 2.15, m.floor_y + 2.15, m.floor_y + 3.00),
+        sash(m.door_x, m.floor_y + 2.15, m.floor_y + 3.00),
+        sash(m.door_x + 2.15, m.floor_y + 2.15, m.floor_y + 3.00),
+    ];
+    add_pierced_wall(mesh, ix0, ix1, y0, dado, iz1, lining, &front_low, cream);
     add_pierced_wall(
         mesh,
         ix0,
         ix1,
         dado - 0.012,
-        y0 + 2.35,
+        m.floor_y + 1.88,
         iz1,
         lining,
         &[door_high],
         green,
     );
-    add_pierced_wall(mesh, ix0, ix1, y0, dado, iz0, lining, &[door_low], cream);
+    add_pierced_wall(
+        mesh,
+        ix0,
+        ix1,
+        m.floor_y + 1.88,
+        y0 + 2.86,
+        iz1,
+        lining,
+        &front_up,
+        green,
+    );
+    add_pierced_wall(mesh, ix0, ix1, y0, dado, iz0, lining, &back_low, cream);
     add_pierced_wall(
         mesh,
         ix0,
         ix1,
         dado - 0.012,
-        y0 + 2.35,
+        m.floor_y + 2.02,
         iz0,
         lining,
         &[door_high],
+        green,
+    );
+    add_pierced_wall(
+        mesh,
+        ix0,
+        ix1,
+        m.floor_y + 2.02,
+        y0 + 2.86,
+        iz0,
+        lining,
+        &back_up,
         green,
     );
     mesh.add_box(
@@ -1340,7 +1427,6 @@ fn add_station(mesh: &mut MeshBuilder, glass: &mut MeshBuilder) {
     let coping = [0.91, 0.89, 0.83];
     let iron = [0.16, 0.17, 0.19];
     let wood = [0.46, 0.30, 0.18];
-    let window = [0.62, 0.78, 0.84];
     let door = [0.32, 0.18, 0.12];
 
     // Main platform on the outer side of the far road. Deep enough that the
@@ -1388,10 +1474,10 @@ fn add_station(mesh: &mut MeshBuilder, glass: &mut MeshBuilder) {
             );
         }
     }
-    // Windows and a door on the rail side of the building (+Z).
-    // Reveal and pane sit in front of the wall face, not on it.
+    // Platform sashes, the same transparent glazing as the forecourt side.
     let wall_face = bz + bd * 0.5;
-    let saved_wall = mesh.material;
+    let sash_frame = [0.90, 0.88, 0.82];
+    mesh.material = 0.0;
     for (wx, wy) in [
         (-2.1, 2.35),
         (-0.15, 2.35),
@@ -1399,27 +1485,34 @@ fn add_station(mesh: &mut MeshBuilder, glass: &mut MeshBuilder) {
         (-2.1, 1.15),
         (1.55, 1.15),
     ] {
-        mesh.material = saved_wall;
-        mesh.add_box(
-            Vec3::new(bx + wx, platform_top + wy, wall_face + 0.045),
-            Vec3::new(0.7, 0.85, 0.05),
-            brick_dark,
-        );
-        mesh.material = 0.0;
-        mesh.add_box(
-            Vec3::new(bx + wx, platform_top + wy, wall_face + 0.085),
-            Vec3::new(0.48, 0.62, 0.03),
-            window,
-        );
-        add_lintel(
+        add_sash_opening(
             mesh,
-            Vec3::new(bx + wx, platform_top + wy + 0.48, wall_face + 0.04),
+            glass,
+            bx + wx,
+            platform_top + wy,
+            wall_face,
             1.0,
-            true,
-            0.7,
+            0.66,
+            0.80,
+            stone,
+            sash_frame,
         );
     }
-    mesh.material = saved_wall;
+    // A shelf in the corner, so the left-hand platform window looks into a room.
+    let shelf_x = bx - bw * 0.5 + 0.55;
+    let shelf_z = bz + 0.15;
+    for sy in [0.55_f32, 0.95, 1.35] {
+        mesh.add_box(
+            Vec3::new(shelf_x, platform_top + sy, shelf_z),
+            Vec3::new(0.55, 0.035, 0.28),
+            wood,
+        );
+    }
+    mesh.add_box(
+        Vec3::new(shelf_x, platform_top + 0.95, shelf_z - 0.12),
+        Vec3::new(0.50, 1.70, 0.04),
+        scale_color(wood, 0.75),
+    );
 
     // Pitched slate roof with a ridge along the platform.
     mesh.material = 2.0;

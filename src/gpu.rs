@@ -450,9 +450,9 @@ void main() {
             float facing = clamp(abs(dot(n, view)), 0.0, 1.0);
             float fresnel = 0.10 + 0.70 * pow(1.0 - facing, 4.0);
             vec3 sky = pow(sky_srgb(clamp(view.y, 0.0, 1.0)), vec3(2.2));
-            vec3 dark = pow(vec3(0.08, 0.10, 0.13), vec3(2.2));
-            color = mix(dark, sky, fresnel * 0.55);
-            frag_alpha = 0.34 + fresnel * 0.28;
+            vec3 tint = pow(vec3(0.62, 0.74, 0.80), vec3(2.2));
+            color = mix(tint, sky, fresnel * 0.55);
+            frag_alpha = 0.12 + fresnel * 0.30;
         } else if (u_mode < 0.5 && v_material.z > 0.5 && v_material.z < 1.5) {
             color = glass_color(normalize(v_normal), v_world);
         } else if (u_mode < 0.5) {
@@ -876,7 +876,10 @@ impl Renderer {
         gl.enable(Gl::BLEND);
         gl.blend_func(Gl::SRC_ALPHA, Gl::ONE_MINUS_SRC_ALPHA);
         gl.depth_mask(false);
+        // Both faces, so the tint reads from the platform and from inside the hall.
+        gl.disable(Gl::CULL_FACE);
         self.draw_color(mesh, &Mat4::IDENTITY, view_proj, 0.0);
+        gl.enable(Gl::CULL_FACE);
         gl.depth_mask(true);
         gl.disable(Gl::BLEND);
     }
