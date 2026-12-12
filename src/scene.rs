@@ -3463,53 +3463,54 @@ pub fn block_occupied(front: f32, rear: f32, signal_x: f32, clear_x: f32, direct
     }
 }
 
-/// Flagstones in front of the entrance, and a kerbed path to the high street.
-/// The slabs sit above the graded ground so the two surfaces do not fight.
+/// Flagstones from the back plinth to the high street. The court is centred
+/// on the door, wide enough for the whole face, and the steps stand on it.
 fn add_station_approach(mesh: &mut MeshBuilder, road: [f32; 3], kerb: [f32; 3]) {
     let m = station_metrics();
-    let step_run = 0.30;
-    let last = m.back_z - 1.15 - 3.0 * step_run;
-    let x0 = m.door_x - 3.7;
-    let x1 = m.door_x + 3.7;
-    // Cover the bottom nosing and a short landing in front of it.
-    let z_steps = last - step_run * 0.48 - 0.18;
+    // Symmetric about the door, and past both corners of the back wall.
+    let wall0 = m.bx - m.bw * 0.5 - 0.08;
+    let wall1 = m.bx + m.bw * 0.5 + 0.08;
+    let half = (m.door_x - wall0).max(wall1 - m.door_x);
+    let x0 = m.door_x - half;
+    let x1 = m.door_x + half;
+    // Rear edge of the platform slab. Paving begins at the plinth and
+    // continues past this edge, under every tread.
+    let plat_rear = platform_inner_edge(TRACK_Z[1]) - PLATFORM_DEPTH;
+    let z_plinth = m.back_z - 0.06;
     let z_far = -12.85;
     let joint = [0.40, 0.38, 0.35];
+
+    // On the platform, between the plinth and the slab edge.
+    lay_flagstones(
+        mesh,
+        x0,
+        x1,
+        plat_rear + 0.04,
+        z_plinth,
+        PLATFORM_TOP + 0.034,
+        0.028,
+    );
+    // Ground court, tucked under the platform face so no grass shows, and
+    // out past the bottom nosing.
     mesh.add_box(
-        Vec3::new((x0 + x1) * 0.5, 0.022, (z_steps + z_far) * 0.5),
-        Vec3::new(x1 - x0, 0.028, z_steps - z_far),
+        Vec3::new((x0 + x1) * 0.5, 0.020, (plat_rear + z_far) * 0.5),
+        Vec3::new(x1 - x0, 0.024, plat_rear - z_far + 0.08),
         joint,
     );
-    let cols = 8;
-    let rows = 7;
-    let pitch_x = (x1 - x0) / cols as f32;
-    let pitch_z = (z_steps - z_far) / rows as f32;
-    let gap = 0.04;
-    for row in 0..rows {
-        for col in 0..cols {
-            let cx = x0 + (col as f32 + 0.5) * pitch_x;
-            let cz = z_far + (row as f32 + 0.5) * pitch_z;
-            let n = hash2(cx * 1.7, cz * 1.7);
-            let color = lerp([0.54, 0.51, 0.46], [0.69, 0.65, 0.58], n);
-            mesh.add_box(
-                Vec3::new(cx, 0.052, cz),
-                Vec3::new(pitch_x - gap, 0.032, pitch_z - gap),
-                color,
-            );
-        }
-    }
+    lay_flagstones(mesh, x0, x1, z_far, plat_rear + 0.02, 0.048, 0.028);
+
     let kerb_h = 0.055;
-    let kerb_y = 0.062;
+    let kerb_y = 0.058;
     let kerb_w = 0.16;
-    // Sides, and the street end broken where the path leaves.
+    let depth = (plat_rear + 0.02) - z_far;
     mesh.add_box(
-        Vec3::new(x0 - kerb_w * 0.35, kerb_y, (z_steps + z_far) * 0.5),
-        Vec3::new(kerb_w, kerb_h, z_steps - z_far + kerb_w),
+        Vec3::new(x0 - kerb_w * 0.35, kerb_y, z_far + depth * 0.5),
+        Vec3::new(kerb_w, kerb_h, depth + kerb_w),
         kerb,
     );
     mesh.add_box(
-        Vec3::new(x1 + kerb_w * 0.35, kerb_y, (z_steps + z_far) * 0.5),
-        Vec3::new(kerb_w, kerb_h, z_steps - z_far + kerb_w),
+        Vec3::new(x1 + kerb_w * 0.35, kerb_y, z_far + depth * 0.5),
+        Vec3::new(kerb_w, kerb_h, depth + kerb_w),
         kerb,
     );
     let path_half = 1.55;
@@ -3526,21 +3527,7 @@ fn add_station_approach(mesh: &mut MeshBuilder, road: [f32; 3], kerb: [f32; 3]) 
         Vec3::new(x1 - opening1, kerb_h, kerb_w),
         kerb,
     );
-    // Short returns beside the steps, so the near edge is finished.
-    let step_half = 1.15;
-    let near_z = z_steps + kerb_w * 0.35;
-    mesh.add_box(
-        Vec3::new((x0 + (m.door_x - step_half)) * 0.5, kerb_y, near_z),
-        Vec3::new((m.door_x - step_half) - x0, kerb_h, kerb_w),
-        kerb,
-    );
-    mesh.add_box(
-        Vec3::new(((m.door_x + step_half) + x1) * 0.5, kerb_y, near_z),
-        Vec3::new(x1 - (m.door_x + step_half), kerb_h, kerb_w),
-        kerb,
-    );
 
-    // Approach road, from under the forecourt edge to under the street kerb.
     let path_x0 = m.door_x - path_half;
     let path_x1 = m.door_x + path_half;
     let path_z0 = -14.52;
@@ -3550,14 +3537,44 @@ fn add_station_approach(mesh: &mut MeshBuilder, road: [f32; 3], kerb: [f32; 3]) 
         Vec3::new(path_x1 - path_x0, 0.040, path_z1 - path_z0),
         road,
     );
-    let path_kerb_y = 0.050;
     for side in [-1.0_f32, 1.0] {
         let edge = if side < 0.0 { path_x0 } else { path_x1 };
         mesh.add_box(
-            Vec3::new(edge + side * kerb_w * 0.35, path_kerb_y, (path_z0 + path_z1) * 0.5),
+            Vec3::new(edge + side * kerb_w * 0.35, 0.050, (path_z0 + path_z1) * 0.5),
             Vec3::new(kerb_w, 0.045, path_z1 - path_z0),
             kerb,
         );
+    }
+}
+
+fn lay_flagstones(
+    mesh: &mut MeshBuilder,
+    x0: f32,
+    x1: f32,
+    z0: f32,
+    z1: f32,
+    y: f32,
+    h: f32,
+) {
+    let cols = 8;
+    let span_z = (z1 - z0).abs();
+    let rows = ((span_z / 0.62).round() as i32).clamp(2, 12);
+    let pitch_x = (x1 - x0) / cols as f32;
+    let pitch_z = span_z / rows as f32;
+    let gap = 0.035;
+    let z_lo = z0.min(z1);
+    for row in 0..rows {
+        for col in 0..cols {
+            let cx = x0 + (col as f32 + 0.5) * pitch_x;
+            let cz = z_lo + (row as f32 + 0.5) * pitch_z;
+            let n = hash2(cx * 1.7, cz * 1.7);
+            let color = lerp([0.54, 0.51, 0.46], [0.69, 0.65, 0.58], n);
+            mesh.add_box(
+                Vec3::new(cx, y, cz),
+                Vec3::new((pitch_x - gap).max(0.08), h, (pitch_z - gap).max(0.08)),
+                color,
+            );
+        }
     }
 }
 
