@@ -1745,7 +1745,7 @@ fn add_footbridge(
         deck_y + 1.28,
         iron,
     );
-    add_span_handrails(mesh, deck_y, span_z0, span_z1);
+    add_bridge_parapets(mesh, deck_y, far_z, near_z, span_z0, span_z1, half_w);
 
     let top_center = BRIDGE_X + LANDING_HALF_X + run * 0.5;
     let start_x = top_center + (steps - 1) as f32 * run;
@@ -2070,9 +2070,8 @@ fn add_flight_handrails(
     let saved = mesh.specular;
     mesh.specular = 0.06;
     for sign in [-1.0_f32, 1.0] {
-        // In from the stair edge, clear of the brick piers under the stringers.
-        // Inside the brick pier caps, which sit further out under the stringers.
-        let across = side * (half - 0.38) * sign;
+        // In from the stair edge, clear of the brick pier caps under the stringers.
+        let across = side * (half - STAIR_RAIL_INSET) * sign;
         let nosing = |step: i32| start + dir * (step as f32 * run) + Vec3::Y * (step as f32 * rise);
         let low = nosing(0) + across;
         let high = nosing(steps - 1) + across;
@@ -2124,27 +2123,270 @@ fn add_flight_handrails(
     mesh.specular = saved;
 }
 
-fn add_span_handrails(mesh: &mut MeshBuilder, deck_y: f32, z0: f32, z1: f32) {
+/// How far the stair handrail sits in from the tread edge. Shared with the
+/// landing opening so the two rails meet.
+const STAIR_RAIL_INSET: f32 = 0.38;
+
+/// Parapet just inside the span truss, and the same balustrade around every
+/// open edge of both landings. Openings only where the stairs and the span
+/// join the deck.
+fn add_bridge_parapets(
+    mesh: &mut MeshBuilder,
+    deck_y: f32,
+    far_z: f32,
+    near_z: f32,
+    span_z0: f32,
+    span_z1: f32,
+    half_w: f32,
+) {
     let color = bridge_green();
-    let y = deck_y + 0.06 + HANDRAIL_HEIGHT;
+    let walk = deck_y + 0.06;
+    let saved = mesh.specular;
     mesh.specular = 0.06;
-    // Outside the lattice posts, so the round rail does not sit in the bars.
-    for (x, outward) in [(BRIDGE_X - 0.85, -1.0_f32), (BRIDGE_X + 0.85, 1.0)] {
-        let rail_x = x + outward * 0.055;
-        mesh.add_cylinder(Vec3::new(rail_x, y, z0), Vec3::new(rail_x, y, z1), 0.016, 12, color);
-        let posts = 8;
-        for i in 0..=posts {
-            let z = z0 + (z1 - z0) * (i as f32 / posts as f32);
+    // Inside the truss posts (they stand at ±half_w), clear of the iron.
+    let span_x = half_w - 0.11;
+    let panels = 8;
+    for sign in [-1.0_f32, 1.0] {
+        let x = BRIDGE_X + sign * span_x;
+        let diag_x = x - sign * 0.028;
+        add_level_rails(mesh, Vec3::new(x, 0.0, span_z0), Vec3::new(x, 0.0, span_z1), walk, color);
+        for i in 0..=panels {
+            let z = span_z0 + (span_z1 - span_z0) * (i as f32 / panels as f32);
+            if i == 0 || i == panels {
+                add_newel(mesh, Vec3::new(x, walk - 0.02, z), walk + HANDRAIL_HEIGHT + 0.05, color);
+            } else {
+                mesh.add_cylinder(
+                    Vec3::new(x, walk - 0.02, z),
+                    Vec3::new(x, walk + HANDRAIL_HEIGHT, z),
+                    0.011,
+                    8,
+                    color,
+                );
+            }
+            if i < panels {
+                let z2 = span_z0 + (span_z1 - span_z0) * ((i + 1) as f32 / panels as f32);
+                mesh.add_cylinder(
+                    Vec3::new(diag_x, walk + 0.05, z),
+                    Vec3::new(diag_x, walk + HANDRAIL_HEIGHT - 0.03, z2),
+                    0.007,
+                    6,
+                    color,
+                );
+                mesh.add_cylinder(
+                    Vec3::new(diag_x, walk + HANDRAIL_HEIGHT - 0.03, z),
+                    Vec3::new(diag_x, walk + 0.05, z2),
+                    0.007,
+                    6,
+                    color,
+                );
+            }
+        }
+    }
+    let stair_half = (half_w * 2.0 - 0.2) * 0.5 - STAIR_RAIL_INSET;
+    let stair_x = BRIDGE_X + LANDING_HALF_X + FLIGHT_RUN * 0.5;
+    for z_center in [far_z, near_z] {
+        add_landing_balustrade(mesh, z_center, span_x, stair_half, stair_x, walk, color);
+    }
+    mesh.specular = saved;
+}
+
+fn add_level_rails(
+    mesh: &mut MeshBuilder,
+    from: Vec3,
+    to: Vec3,
+    walk: f32,
+    color: [f32; 3],
+) {
+    let y = walk + HANDRAIL_HEIGHT;
+    let mid = walk + 0.16;
+    mesh.add_cylinder(
+        Vec3::new(from.x, y, from.z),
+        Vec3::new(to.x, y, to.z),
+        0.016,
+        10,
+        color,
+    );
+    mesh.add_cylinder(
+        Vec3::new(from.x, mid, from.z),
+        Vec3::new(to.x, mid, to.z),
+        0.010,
+        8,
+        color,
+    );
+}
+
+fn add_landing_balustrade(
+    mesh: &mut MeshBuilder,
+    z_center: f32,
+    span_x: f32,
+    stair_half: f32,
+    stair_x: f32,
+    walk: f32,
+    color: [f32; 3],
+) {
+    let margin = 0.05;
+    let x_west = BRIDGE_X - LANDING_HALF_X + margin;
+    let x_east = BRIDGE_X + LANDING_HALF_X - margin;
+    let outward = z_center.signum();
+    let z_outer = z_center + outward * (0.9 - margin);
+    // The inner edge is the span joint, so this rail meets the span parapet.
+    let z_inner = z_center - outward * 0.9;
+    let rail_top = walk + HANDRAIL_HEIGHT + 0.05;
+    let foot = walk - 0.02;
+    add_newel(mesh, Vec3::new(x_west, foot, z_outer), rail_top, color);
+    add_newel(mesh, Vec3::new(x_east, foot, z_outer), rail_top, color);
+    add_newel(mesh, Vec3::new(x_west, foot, z_inner), rail_top, color);
+    add_newel(mesh, Vec3::new(x_east, foot, z_inner), rail_top, color);
+    for sign in [-1.0_f32, 1.0] {
+        add_newel(
+            mesh,
+            Vec3::new(x_east, foot, z_center + sign * stair_half),
+            rail_top,
+            color,
+        );
+    }
+    // Outer long edge, the side away from the span.
+    add_level_rails(
+        mesh,
+        Vec3::new(x_west, 0.0, z_outer),
+        Vec3::new(x_east, 0.0, z_outer),
+        walk,
+        color,
+    );
+    add_infill(
+        mesh,
+        Vec3::new(x_west, 0.0, z_outer),
+        Vec3::new(x_east, 0.0, z_outer),
+        walk,
+        -outward,
+        color,
+    );
+    // West end, no opening.
+    add_level_rails(
+        mesh,
+        Vec3::new(x_west, 0.0, z_outer),
+        Vec3::new(x_west, 0.0, z_inner),
+        walk,
+        color,
+    );
+    add_infill(
+        mesh,
+        Vec3::new(x_west, 0.0, z_outer),
+        Vec3::new(x_west, 0.0, z_inner),
+        walk,
+        -1.0,
+        color,
+    );
+    // East end, open only between the two stair rails.
+    let mut gaps = [z_center - stair_half, z_center + stair_half];
+    gaps.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let mut z_ends = [z_outer, z_inner];
+    z_ends.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    add_level_rails(
+        mesh,
+        Vec3::new(x_east, 0.0, z_ends[0]),
+        Vec3::new(x_east, 0.0, gaps[0]),
+        walk,
+        color,
+    );
+    add_infill(
+        mesh,
+        Vec3::new(x_east, 0.0, z_ends[0]),
+        Vec3::new(x_east, 0.0, gaps[0]),
+        walk,
+        1.0,
+        color,
+    );
+    add_level_rails(
+        mesh,
+        Vec3::new(x_east, 0.0, gaps[1]),
+        Vec3::new(x_east, 0.0, z_ends[1]),
+        walk,
+        color,
+    );
+    add_infill(
+        mesh,
+        Vec3::new(x_east, 0.0, gaps[1]),
+        Vec3::new(x_east, 0.0, z_ends[1]),
+        walk,
+        1.0,
+        color,
+    );
+    // Short returns out to the stair newels, so the flight rail is continuous.
+    for sign in [-1.0_f32, 1.0] {
+        let z = z_center + sign * stair_half;
+        add_level_rails(
+            mesh,
+            Vec3::new(x_east, 0.0, z),
+            Vec3::new(stair_x, 0.0, z),
+            walk,
+            color,
+        );
+    }
+    // Shoulders beside the span mouth.
+    for x_span in [BRIDGE_X - span_x, BRIDGE_X + span_x] {
+        let x_end = if x_span < BRIDGE_X { x_west } else { x_east };
+        add_level_rails(
+            mesh,
+            Vec3::new(x_span, 0.0, z_inner),
+            Vec3::new(x_end, 0.0, z_inner),
+            walk,
+            color,
+        );
+        add_infill(
+            mesh,
+            Vec3::new(x_span, 0.0, z_inner),
+            Vec3::new(x_end, 0.0, z_inner),
+            walk,
+            outward,
+            color,
+        );
+    }
+}
+
+fn add_infill(
+    mesh: &mut MeshBuilder,
+    from: Vec3,
+    to: Vec3,
+    walk: f32,
+    outward_sign: f32,
+    color: [f32; 3],
+) {
+    let delta = to - from;
+    let len = delta.length();
+    if len < 0.12 {
+        return;
+    }
+    let dir = delta / len;
+    let side = Vec3::new(-dir.z, 0.0, dir.x) * outward_sign * 0.02;
+    let bays = (len / 0.38).round().max(1.0) as i32;
+    for i in 0..bays {
+        let a = from + dir * (len * i as f32 / bays as f32);
+        let b = from + dir * (len * (i + 1) as f32 / bays as f32);
+        if i > 0 {
             mesh.add_cylinder(
-                Vec3::new(rail_x, deck_y + 0.08, z),
-                Vec3::new(rail_x, y, z),
+                Vec3::new(a.x, walk - 0.02, a.z),
+                Vec3::new(a.x, walk + HANDRAIL_HEIGHT, a.z),
                 0.010,
                 8,
                 color,
             );
         }
+        mesh.add_cylinder(
+            Vec3::new(a.x, walk + 0.05, a.z) + side,
+            Vec3::new(b.x, walk + HANDRAIL_HEIGHT - 0.03, b.z) + side,
+            0.007,
+            6,
+            color,
+        );
+        mesh.add_cylinder(
+            Vec3::new(a.x, walk + HANDRAIL_HEIGHT - 0.03, a.z) + side,
+            Vec3::new(b.x, walk + 0.05, b.z) + side,
+            0.007,
+            6,
+            color,
+        );
     }
-    mesh.specular = 0.0;
 }
 
 fn add_beam(mesh: &mut MeshBuilder, a: Vec3, b: Vec3, half: f32, color: [f32; 3]) {
