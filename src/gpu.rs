@@ -296,9 +296,10 @@ void roof_surface(vec3 world, float material, inout vec3 n, inout vec3 albedo, i
     roof_axes(n, up_s, along);
     bool iron = material > 3.5;
     bool ridge = !iron && material > 2.2;
-    // 0.25 m exposure. Ridge tiles are a little shorter and run across the cap.
-    float course = iron ? (0.075 * 1.12 / 1.435) : (ridge ? 0.16 : 0.195);
-    float width = iron ? course : (ridge ? 0.34 : 0.32);
+    // Slate exposure is about a brick-course and a half, so a roof reads as
+    // many small courses rather than a few panes. Ridge tiles run across the cap.
+    float course = iron ? (0.075 * 1.12 / 1.435) : (ridge ? 0.055 : 0.068);
+    float width = iron ? course : (ridge ? 0.12 : 0.11);
     float v = dot(world, up_s);
     float u = dot(world, along);
     float v_fw = max(fwidth(v), 1e-4);
