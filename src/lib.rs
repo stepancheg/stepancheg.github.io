@@ -23,7 +23,7 @@ use web_sys::{
 use crate::geom::MeshBuilder;
 use crate::gpu::{FrameUniforms, GpuMesh, Renderer};
 use crate::scene::{
-    block_occupied, block_signals, cycle_offset, hint_ring, nameboard_faces, station_clock,
+    block_occupied, block_signals, cycle_offset, hint_ring, nameboard_faces, station_clocks,
     visit_hit, visits, overview_view,
     puff_appearance, smoke_clearance, wagon_offset, wagon_order, Service, SmokePuff, Traffic,
     TrainAsset, WheelSpec, FOG_COLOR,
@@ -707,7 +707,7 @@ impl App {
         let angles = [hours / 12.0 * tau, mins / 60.0 * tau, secs / 60.0 * tau];
         let meshes = [&self.clock_hour, &self.clock_minute, &self.clock_second];
         let gaps = [0.010_f32, 0.018, 0.026];
-        let clock = station_clock();
+        let clocks = station_clocks();
         if !shadow {
             let _ = self.canvas.set_attribute(
                 "data-clock",
@@ -719,18 +719,21 @@ impl App {
                 ),
             );
         }
-        for sign in [-1.0_f32, 1.0] {
-            // +X face is seen looking toward −X, so clockwise is −rotation about X.
-            let sense = if sign > 0.0 { -1.0 } else { 1.0 };
-            for i in 0..3 {
-                let pivot = clock.center + Vec3::X * sign * (clock.face + gaps[i]);
-                let model = Mat4::from_translation(pivot) * Mat4::from_rotation_x(sense * angles[i]);
-                if shadow {
-                    let mvp = uniforms.light_vp * model;
-                    self.renderer.draw_depth(meshes[i], &mvp);
-                } else {
-                    self.renderer
-                        .draw_color(meshes[i], &model, &uniforms.view_proj, 0.0);
+        for clock in &clocks {
+            for sign in [-1.0_f32, 1.0] {
+                // +X face is seen looking toward −X, so clockwise is −rotation about X.
+                let sense = if sign > 0.0 { -1.0 } else { 1.0 };
+                for i in 0..3 {
+                    let pivot = clock.center + Vec3::X * sign * (clock.face + gaps[i]);
+                    let model =
+                        Mat4::from_translation(pivot) * Mat4::from_rotation_x(sense * angles[i]);
+                    if shadow {
+                        let mvp = uniforms.light_vp * model;
+                        self.renderer.draw_depth(meshes[i], &mvp);
+                    } else {
+                        self.renderer
+                            .draw_color(meshes[i], &model, &uniforms.view_proj, 0.0);
+                    }
                 }
             }
         }
@@ -1342,10 +1345,10 @@ fn bake_clock_dial() -> Result<HtmlCanvasElement, JsValue> {
 }
 
 fn clock_dial_mesh(renderer: &Renderer) -> Result<GpuMesh, JsValue> {
-    let clock = station_clock();
     let mut vertices = Vec::new();
     let mut indices = Vec::new();
     let sides = 48u32;
+    for clock in station_clocks() {
     for sign in [-1.0_f32, 1.0] {
         let right = Vec3::new(0.0, 0.0, -sign);
         let normal = Vec3::X * sign;
@@ -1367,6 +1370,7 @@ fn clock_dial_mesh(renderer: &Renderer) -> Result<GpuMesh, JsValue> {
             let b = base + 1 + (i + 1) % sides;
             indices.extend_from_slice(&[base, b, a]);
         }
+    }
     }
     renderer.upload_uv(&vertices, &indices)
 }

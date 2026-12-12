@@ -1979,12 +1979,14 @@ fn add_station(mesh: &mut MeshBuilder, glass: &mut MeshBuilder) {
         0.26,
         iron,
     );
-    add_station_clock(mesh);
+    add_station_clock(mesh, &station_clocks()[0]);
 
     // Lamp, bench, and a name board on the open part of the platform,
-    // in front of the building and back from the coping.
-    let lamp_x = -2.4;
-    let lamp_z = inner_z - 0.85;
+    // in front of the building and back from the coping. The lamp sits in a
+    // gap between canopy columns, off the clock's line, so it does not hide
+    // the dial when you look along the platform.
+    let lamp_x = 2.1;
+    let lamp_z = inner_z - 0.55;
     mesh.add_cylinder(
         Vec3::new(lamp_x, platform_top, lamp_z),
         Vec3::new(lamp_x, platform_top + 1.55, lamp_z),
@@ -2410,8 +2412,10 @@ fn add_footbridge(
         iron,
         -1.0,
     );
-    let lamp_x = -1.6;
-    let lamp_z = near_inner + 0.9;
+    add_station_clock(mesh, &station_clocks()[1]);
+    // Clear of the new clock (x = -3.1) and of the canopy columns.
+    let lamp_x = 4.5;
+    let lamp_z = near_inner + 0.55;
     mesh.add_cylinder(
         Vec3::new(lamp_x, platform_top, lamp_z),
         Vec3::new(lamp_x, platform_top + 1.55, lamp_z),
@@ -2577,6 +2581,7 @@ fn bridge_green() -> [f32; 3] {
 
 /// Double-sided bracket clock under the main platform canopy. Dials face
 /// along the platform. The bottom of the case stays above a person's head.
+#[derive(Clone, Copy)]
 pub struct StationClock {
     pub center: Vec3,
     /// Dial radius. The case and bezel sit just inside and outside this.
@@ -2586,17 +2591,23 @@ pub struct StationClock {
 }
 
 pub fn station_clock() -> StationClock {
-    let inner = platform_inner_edge(TRACK_Z[1]);
-    StationClock {
-        // Beside the column line, so a view along the platform is not a post.
-        center: Vec3::new(-3.1, PLATFORM_TOP + 1.16, inner - 0.88),
-        radius: 0.20,
-        face: 0.072,
-    }
+    station_clocks()[0]
 }
 
-fn add_station_clock(mesh: &mut MeshBuilder) {
-    let clock = station_clock();
+/// Main (far) platform first, then the opposite platform. Both hang under
+/// their canopy, just off the column line, between posts.
+pub fn station_clocks() -> [StationClock; 2] {
+    let far = platform_inner_edge(TRACK_Z[1]);
+    let near = platform_inner_edge(TRACK_Z[0]);
+    let center = |z: f32| StationClock {
+        center: Vec3::new(-3.1, PLATFORM_TOP + 1.16, z),
+        radius: 0.20,
+        face: 0.072,
+    };
+    [center(far - 0.88), center(near + 0.88)]
+}
+
+fn add_station_clock(mesh: &mut MeshBuilder, clock: &StationClock) {
     let c = clock.center;
     let iron = [0.12, 0.13, 0.14];
     let case = [0.08, 0.13, 0.10];
@@ -6025,8 +6036,16 @@ mod tests {
         );
         assert!(clock.center.y + clock.radius < PLATFORM_TOP + 2.45);
         assert!((clock.radius - 0.20).abs() < 0.001);
-        let inner = platform_inner_edge(TRACK_Z[1]);
-        assert!((clock.center.z - (inner - 0.88)).abs() < 1e-3);
+        let clocks = station_clocks();
+        let far = platform_inner_edge(TRACK_Z[1]);
+        let near = platform_inner_edge(TRACK_Z[0]);
+        assert!((clocks[0].center.z - (far - 0.88)).abs() < 1e-3);
+        assert!((clocks[1].center.z - (near + 0.88)).abs() < 1e-3);
+        let bottom = clocks[1].center.y - clocks[1].radius;
+        assert!(bottom > PLATFORM_TOP + 0.779);
+        // Neither platform lamp shares the clock's x, so it cannot stand in front of a dial.
+        assert!((2.1_f32 - clocks[0].center.x).abs() > 1.0);
+        assert!((4.5_f32 - clocks[1].center.x).abs() > 1.0);
     }
 
     #[test]
