@@ -501,7 +501,10 @@ fn reserved_ground(x: f32, z: f32) -> bool {
     if (x + 70.0).abs() < 14.0 {
         return true;
     }
-    if (x - 26.0).abs() < 8.0 && z < -16.0 {
+    if (x - 26.0).abs() < 8.0 && z < -16.0 && z > -44.0 {
+        return true;
+    }
+    if on_country_lane(x, z) {
         return true;
     }
     if (-8.0..18.0).contains(&x) && (-92.0..-60.0).contains(&z) {
@@ -3929,6 +3932,93 @@ fn lay_flagstones(
     }
 }
 
+/// Centre of the lane beyond the village side road. The railway end of that
+/// road is left alone; this only continues past z = -44.
+pub fn lane_center(z: f32) -> f32 {
+    let t = (-44.0 - z).max(0.0);
+    26.0 + (t * 0.035).sin() * 5.5 + (t * 0.013).sin() * 2.4
+}
+
+fn on_country_lane(x: f32, z: f32) -> bool {
+    z < -43.0 && z > -156.0 && (x - lane_center(z)).abs() < 5.2
+}
+
+fn add_country_lane(mesh: &mut MeshBuilder) {
+    let road = [0.38, 0.36, 0.33];
+    let verge = [0.42, 0.50, 0.28];
+    let hedge = [0.16, 0.30, 0.15];
+    let half = 1.45;
+    let verge_w = 0.85;
+    let z_start = -43.2;
+    let z_end = -152.0;
+    let step = 2.6;
+    let mut samples: Vec<(f32, f32, f32, f32, f32)> = Vec::new();
+    let mut z = z_start;
+    while z >= z_end {
+        let x = lane_center(z);
+        let ahead = lane_center(z - 0.5);
+        let dx = ahead - x;
+        let dz = -0.5;
+        let len = (dx * dx + dz * dz).sqrt().max(1e-4);
+        let y = terrain_height(x, z) + 0.05;
+        samples.push((x, y, z, -dz / len, dx / len));
+        z -= step;
+    }
+    let below = |p: (f32, f32, f32, f32, f32)| Vec3::new(p.0, p.1 - 2.0, p.2);
+    let at = |p: (f32, f32, f32, f32, f32), side: f32, y_off: f32| {
+        Vec3::new(p.0 + p.3 * side, p.1 + y_off, p.2 + p.4 * side)
+    };
+    for w in samples.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        mesh.add_quad(
+            at(a, -half, 0.0),
+            at(a, half, 0.0),
+            at(b, half, 0.0),
+            at(b, -half, 0.0),
+            road,
+            below(a),
+        );
+        for sign in [-1.0_f32, 1.0] {
+            let inner = sign * half;
+            let outer = sign * (half + verge_w);
+            mesh.add_quad(
+                at(a, inner, -0.02),
+                at(a, outer, -0.02),
+                at(b, outer, -0.02),
+                at(b, inner, -0.02),
+                verge,
+                below(a),
+            );
+        }
+    }
+    let mut rng = Rng(0x1A4E_5EED);
+    let mut z = z_start - 1.0;
+    let mut n = 0;
+    while z > z_end + 2.0 {
+        let x = lane_center(z);
+        let ahead = lane_center(z - 0.5);
+        let dx = ahead - x;
+        let len = (dx * dx + 0.25).sqrt().max(1e-4);
+        let nx = 0.5 / len;
+        let nz = dx / len;
+        for sign in [-1.0_f32, 1.0] {
+            let hx = x + nx * sign * 2.55;
+            let hz = z + nz * sign * 2.55;
+            let y = terrain_height(hx, hz);
+            mesh.add_foliage_ellipsoid(
+                Vec3::new(hx, y + 0.32, hz),
+                Vec3::new(0.55, rng.range(0.32, 0.48), 0.42),
+                scale_color(hedge, rng.range(0.88, 1.08)),
+            );
+            if n % 7 == 0 && sign > 0.0 {
+                add_broadleaf(mesh, &mut rng, hx + nx * sign * 0.8, hz, true);
+            }
+        }
+        n += 1;
+        z -= rng.range(1.3, 2.1);
+    }
+}
+
 fn add_town(mesh: &mut MeshBuilder) {
     let mut rng = Rng(0x00BA_4E51);
     let road = [0.33, 0.32, 0.31];
@@ -3974,6 +4064,7 @@ fn add_town(mesh: &mut MeshBuilder) {
     add_semis(&mut rng, mesh, -44.0, -46.0);
     add_villa(&mut rng, mesh, 40.0, -46.5);
     add_church(mesh, 8.0, -50.0);
+    add_country_lane(mesh);
 
     for &x in &[-38.0_f32, -28.0, -16.0, 8.0, 14.0, 34.0, 42.0] {
         add_street_tree(&mut rng, mesh, x, -19.3);
@@ -5271,6 +5362,12 @@ mod tests {
             "the court in front of the door is kept clear"
         );
         assert!(!on_station_approach(12.0, -10.5));
+        // The lane leaves the village road's far end and stays east of the church.
+        assert!((lane_center(-44.0) - 26.0).abs() < 0.2);
+        assert!(lane_center(-50.0) > 20.0, "the lane must pass east of the church");
+        assert!(lane_center(-140.0).is_finite());
+        assert!(on_country_lane(lane_center(-80.0), -80.0));
+        assert!(!on_country_lane(8.0, -50.0), "the church is not on the lane");
     }
 
     #[test]
