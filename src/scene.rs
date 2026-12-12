@@ -229,6 +229,7 @@ pub fn build_world() -> World {
     add_station(&mut props, &mut station_glass);
     add_town(&mut props);
     add_river(&mut props);
+    add_farmstead(&mut props, &mut station_glass);
     add_signals(&mut props);
 
     let wheel = build_wheel();
@@ -4695,6 +4696,280 @@ fn add_villa(rng: &mut Rng, mesh: &mut MeshBuilder, x: f32, z: f32) {
         [0.55, 0.28, 0.22],
     );
     mesh.material = 0.0;
+}
+
+fn add_farm_sash(
+    mesh: &mut MeshBuilder,
+    glass: &mut MeshBuilder,
+    x: f32,
+    y: f32,
+    z: f32,
+    face: f32,
+    w: f32,
+    h: f32,
+) {
+    let frame = [0.93, 0.90, 0.82];
+    let bar = [0.16, 0.16, 0.17];
+    let saved = mesh.specular;
+    mesh.specular = 0.0;
+    mesh.material = 0.0;
+    mesh.add_box(
+        Vec3::new(x, y, z + face * 0.02),
+        if face.abs() > 0.5 {
+            Vec3::new(w + 0.06, h + 0.06, 0.04)
+        } else {
+            Vec3::new(0.04, h + 0.06, w + 0.06)
+        },
+        frame,
+    );
+    mesh.specular = 0.12;
+    if face.abs() > 0.5 {
+        mesh.add_box(Vec3::new(x, y, z + face * 0.035), Vec3::new(0.03, h, 0.025), bar);
+        mesh.add_box(Vec3::new(x, y, z + face * 0.035), Vec3::new(w, 0.03, 0.025), bar);
+    }
+    mesh.specular = saved;
+    glass.material = 1.35;
+    glass.specular = 0.55;
+    let c = Vec3::new(x, y, z + face * 0.028);
+    let hw = w * 0.5 - 0.02;
+    let hh = h * 0.5 - 0.02;
+    glass.add_quad(
+        c + Vec3::new(-hw, -hh, 0.0),
+        c + Vec3::new(hw, -hh, 0.0),
+        c + Vec3::new(hw, hh, 0.0),
+        c + Vec3::new(-hw, hh, 0.0),
+        [0.62, 0.74, 0.80],
+        c - Vec3::new(0.0, 0.0, face),
+    );
+    glass.material = 0.0;
+    glass.specular = 0.0;
+}
+
+fn add_farm_track(mesh: &mut MeshBuilder, x: f32, z0: f32, z1: f32) {
+    let dirt = [0.45, 0.36, 0.24];
+    let verge = [0.40, 0.55, 0.26];
+    let steps = 14;
+    let half = 0.7;
+    for i in 0..steps {
+        let ta = i as f32 / steps as f32;
+        let tb = (i + 1) as f32 / steps as f32;
+        let za = z0 + (z1 - z0) * ta;
+        let zb = z0 + (z1 - z0) * tb;
+        let ya = terrain_height(x, za) + 0.05;
+        let yb = terrain_height(x, zb) + 0.05;
+        let y = (ya + yb) * 0.5;
+        mesh.add_box(
+            Vec3::new(x, y, (za + zb) * 0.5),
+            Vec3::new(half * 2.0, 0.04, (zb - za).abs() * 0.96),
+            dirt,
+        );
+        for side in [-1.0_f32, 1.0] {
+            mesh.add_box(
+                Vec3::new(x + side * (half + 0.45), y - 0.005, (za + zb) * 0.5),
+                Vec3::new(0.7, 0.03, (zb - za).abs() * 0.96),
+                verge,
+            );
+        }
+    }
+}
+
+fn add_cow(mesh: &mut MeshBuilder, x: f32, z: f32, yaw: f32, head_down: bool) {
+    let y = terrain_height(x, z);
+    let hide = [0.92, 0.90, 0.84];
+    let patch = [0.12, 0.10, 0.09];
+    let saved = mesh.material;
+    mesh.material = 0.0;
+    let body = Vec3::new(x, y + 0.42, z);
+    mesh.add_smooth_ellipsoid(body, Vec3::new(0.46, 0.22, 0.18), hide);
+    mesh.add_smooth_ellipsoid(
+        body + Vec3::new(0.05, 0.06, 0.0),
+        Vec3::new(0.22, 0.12, 0.16),
+        patch,
+    );
+    let neck = if head_down { 0.22 } else { 0.34 };
+    let head = body + Vec3::new(yaw.cos() * 0.42, neck - 0.42, yaw.sin() * 0.42);
+    mesh.add_smooth_ellipsoid(head, Vec3::new(0.16, 0.12, 0.10), hide);
+    for (sx, sz) in [(-0.16, -0.08), (0.16, -0.08), (-0.16, 0.08), (0.16, 0.08)] {
+        mesh.add_cylinder(
+            Vec3::new(x + sx, y + 0.02, z + sz),
+            Vec3::new(x + sx, y + 0.28, z + sz),
+            0.035,
+            6,
+            patch,
+        );
+    }
+    mesh.material = saved;
+}
+
+/// A small farm beyond the church, sized to the 0.779 figures.
+fn add_farmstead(mesh: &mut MeshBuilder, glass: &mut MeshBuilder) {
+    let x = 4.0;
+    let z = -74.0;
+    let y0 = terrain_height(x, z);
+    let brick = [0.62, 0.28, 0.20];
+    let tile = [0.62, 0.24, 0.16];
+    let wood = [0.40, 0.26, 0.16];
+    let black = [0.10, 0.10, 0.11];
+    add_farm_track(mesh, 4.5, -57.5, -71.6);
+
+    // House, front toward the church (+Z).
+    let hx = x - 1.6;
+    let hz = z + 0.4;
+    let hw = 3.8;
+    let hd = 2.7;
+    let eaves = 2.05;
+    mesh.material = 3.0;
+    mesh.add_box(
+        Vec3::new(hx, y0 + eaves * 0.5, hz),
+        Vec3::new(hw, eaves, hd),
+        brick,
+    );
+    mesh.material = 0.0;
+    let y_eave = y0 + eaves - 0.04;
+    let y_ridge = y_eave + 0.85;
+    add_gable_roof(
+        mesh,
+        hx - hw * 0.5 - 0.12,
+        hx + hw * 0.5 + 0.12,
+        hz - hd * 0.5 - 0.15,
+        hz + hd * 0.5 + 0.18,
+        y_eave,
+        y_ridge,
+        tile,
+        Some(brick),
+    );
+    mesh.material = 3.0;
+    for end in [-1.0_f32, 1.0] {
+        let cx = hx + end * (hw * 0.5 - 0.28);
+        mesh.add_box(
+            Vec3::new(cx, y_ridge + 0.38, hz),
+            Vec3::new(0.38, 0.85, 0.38),
+            brick,
+        );
+        mesh.add_cylinder(
+            Vec3::new(cx, y_ridge + 0.78, hz),
+            Vec3::new(cx, y_ridge + 1.05, hz),
+            0.08,
+            8,
+            [0.45, 0.22, 0.16],
+        );
+    }
+    // Porch on the church side.
+    let porch_z = hz + hd * 0.5;
+    mesh.material = 0.0;
+    for sx in [-0.55_f32, 0.55] {
+        mesh.add_cylinder(
+            Vec3::new(hx + sx, y0, porch_z + 0.35),
+            Vec3::new(hx + sx, y0 + 1.05, porch_z + 0.35),
+            0.045,
+            8,
+            wood,
+        );
+    }
+    mesh.add_box(
+        Vec3::new(hx, y0 + 1.12, porch_z + 0.28),
+        Vec3::new(1.5, 0.08, 0.7),
+        tile,
+    );
+    mesh.add_box(
+        Vec3::new(hx, y0 + 0.7, porch_z + 0.02),
+        Vec3::new(0.55, 1.15, 0.06),
+        [0.28, 0.16, 0.12],
+    );
+    let front_z = hz + hd * 0.5;
+    for (dx, uy) in [(-0.85_f32, 0.55), (0.85, 0.55), (-0.85, 1.45), (0.0, 1.45), (0.85, 1.45)] {
+        add_farm_sash(mesh, glass, hx + dx, y0 + uy, front_z, 1.0, 0.42, 0.58);
+    }
+    // Weatherboarded barn, doors toward the yard.
+    let bx = x + 3.4;
+    let bz = z - 0.6;
+    mesh.material = 0.0;
+    mesh.add_box(Vec3::new(bx, y0 + 0.85, bz), Vec3::new(2.6, 1.7, 4.4), black);
+    for i in 0..6 {
+        let yy = y0 + 0.25 + i as f32 * 0.26;
+        mesh.add_box(
+            Vec3::new(bx - 1.32, yy, bz),
+            Vec3::new(0.04, 0.06, 4.2),
+            [0.16, 0.16, 0.17],
+        );
+    }
+    mesh.add_box(
+        Vec3::new(bx, y0 + 1.85, bz),
+        Vec3::new(2.9, 0.12, 4.7),
+        [0.22, 0.18, 0.16],
+    );
+    mesh.add_box(
+        Vec3::new(bx - 1.28, y0 + 0.75, bz),
+        Vec3::new(0.06, 1.4, 1.5),
+        [0.24, 0.16, 0.11],
+    );
+
+    // Low brick yard wall with a gate toward the track.
+    mesh.material = 3.0;
+    let wall_h = 0.48;
+    let gate_z = z + 2.3;
+    let segments = [
+        (x - 4.2, z + 2.2, 7.6, 0.16),
+        (x - 4.2, z - 3.2, 0.16, 5.2),
+        (x + 5.4, z - 0.4, 0.16, 5.6),
+        (x + 0.6, z - 3.2, 9.6, 0.16),
+    ];
+    for (cx, cz, w, d) in segments {
+        mesh.add_box(
+            Vec3::new(cx, y0 + wall_h * 0.5, cz),
+            Vec3::new(w, wall_h, d),
+            brick,
+        );
+    }
+    mesh.material = 0.0;
+    for px in [x - 0.7, x + 1.6] {
+        mesh.add_box(
+            Vec3::new(px, y0 + 0.7, gate_z),
+            Vec3::new(0.1, 1.15, 0.1),
+            wood,
+        );
+    }
+
+    // Haystack and cart in the yard.
+    mesh.add_smooth_ellipsoid(
+        Vec3::new(x + 1.2, y0 + 0.55, z - 1.4),
+        Vec3::new(0.7, 0.55, 0.7),
+        [0.76, 0.62, 0.28],
+    );
+    mesh.add_smooth_ellipsoid(
+        Vec3::new(x + 1.2, y0 + 1.05, z - 1.4),
+        Vec3::new(0.38, 0.28, 0.38),
+        [0.70, 0.56, 0.24],
+    );
+    mesh.add_box(
+        Vec3::new(x - 0.4, y0 + 0.42, z + 0.6),
+        Vec3::new(1.15, 0.28, 0.55),
+        wood,
+    );
+    for wx in [-0.38_f32, 0.38] {
+        mesh.add_cylinder(
+            Vec3::new(x - 0.4 + wx, y0 + 0.22, z + 0.35),
+            Vec3::new(x - 0.4 + wx, y0 + 0.22, z + 0.85),
+            0.16,
+            10,
+            [0.18, 0.18, 0.19],
+        );
+    }
+
+    // Hedged paddock with grazing cows, beyond the yard.
+    let field_z = z - 6.5;
+    mesh.material = 0.0;
+    for i in 0..8 {
+        let fx = x - 3.5 + i as f32 * 0.9;
+        mesh.add_foliage_ellipsoid(
+            Vec3::new(fx, y0 + 0.28, field_z + 1.6),
+            Vec3::new(0.42, 0.28, 0.28),
+            [0.30, 0.46, 0.22],
+        );
+    }
+    add_cow(mesh, x - 2.2, field_z, 0.4, true);
+    add_cow(mesh, x - 0.4, field_z - 0.8, 1.2, false);
+    add_cow(mesh, x + 1.6, field_z + 0.3, -0.6, true);
 }
 
 fn add_church(mesh: &mut MeshBuilder, x: f32, z: f32) {
