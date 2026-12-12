@@ -2163,8 +2163,8 @@ fn add_flight_handrails(
     let saved = mesh.specular;
     mesh.specular = 0.06;
     for sign in [-1.0_f32, 1.0] {
-        // In from the stair edge, clear of the brick pier caps under the stringers.
-        let across = side * (half - STAIR_RAIL_INSET) * sign;
+        // Flush with the tread end, just outside it, on the stringer line.
+        let across = side * (half + STAIR_RAIL_OUTSET) * sign;
         let nosing = |step: i32| start + dir * (step as f32 * run) + Vec3::Y * (step as f32 * rise);
         let low = nosing(0) + across;
         let high = nosing(steps - 1) + across;
@@ -2216,9 +2216,9 @@ fn add_flight_handrails(
     mesh.specular = saved;
 }
 
-/// How far the stair handrail sits in from the tread edge. Shared with the
-/// landing opening so the two rails meet.
-const STAIR_RAIL_INSET: f32 = 0.38;
+/// Rail centre sits just outside the tread end. Shared with the landing
+/// opening so the flight, landing and span rails meet.
+const STAIR_RAIL_OUTSET: f32 = 0.02;
 
 /// Parapet just inside the span truss, and the same balustrade around every
 /// open edge of both landings. Openings only where the stairs and the span
@@ -2275,7 +2275,7 @@ fn add_bridge_parapets(
             }
         }
     }
-    let stair_half = (half_w * 2.0 - 0.2) * 0.5 - STAIR_RAIL_INSET;
+    let stair_half = (half_w * 2.0 - 0.2) * 0.5 + STAIR_RAIL_OUTSET;
     let stair_x = BRIDGE_X + LANDING_HALF_X + FLIGHT_RUN * 0.5;
     for z_center in [far_z, near_z] {
         add_landing_balustrade(mesh, z_center, span_x, stair_half, stair_x, walk, color);
