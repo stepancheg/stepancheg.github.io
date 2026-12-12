@@ -1745,6 +1745,7 @@ fn add_footbridge(
         deck_y + 1.28,
         iron,
     );
+    add_span_handrails(mesh, deck_y, span_z0, span_z1);
 
     let top_center = BRIDGE_X + LANDING_HALF_X + run * 0.5;
     let start_x = top_center + (steps - 1) as f32 * run;
@@ -2024,29 +2025,126 @@ fn add_railed_flight(
         );
     }
     let top = start + dir * ((steps - 1) as f32 * run) + Vec3::Y * ((steps - 1) as f32 * rise);
+    let paint = bridge_green();
+    // Stringer tucked under the nosings. The handrail stands outside it.
     for sign in [-1.0_f32, 1.0] {
-        let offset = side * (half - 0.04) * sign;
-        // Stringer just under the nosings, handrail at about hand height
-        // for a 0.78 figure standing on the step.
+        let offset = side * (half - 0.06) * sign;
         add_beam(
             mesh,
-            start + offset - Vec3::Y * 0.02,
-            top + offset - Vec3::Y * 0.02,
-            0.04,
+            start + offset - Vec3::Y * 0.04,
+            top + offset - Vec3::Y * 0.04,
+            0.028,
             iron,
         );
-        add_beam(
-            mesh,
-            start + offset + Vec3::Y * 0.52,
-            top + offset + Vec3::Y * 0.52,
-            0.032,
-            iron,
+    }
+    add_flight_handrails(mesh, start, dir, side, steps, rise, run, half, paint);
+}
+
+/// 0.9 m above the nosing, at the 0.779 figure scale.
+const HANDRAIL_HEIGHT: f32 = 0.40;
+
+fn bridge_green() -> [f32; 3] {
+    [0.13, 0.28, 0.18]
+}
+
+fn add_newel(mesh: &mut MeshBuilder, foot: Vec3, top_y: f32, color: [f32; 3]) {
+    let cap = foot + Vec3::Y * (top_y - foot.y);
+    mesh.add_cylinder(foot, cap, 0.026, 10, color);
+    mesh.add_smooth_ellipsoid(cap + Vec3::Y * 0.03, Vec3::splat(0.034), color);
+}
+
+/// Both sides of one flight. The top rail stays 0.40 above each nosing, so it
+/// follows the 33° pitch. Lattice diagonals match the span, set a little
+/// outside the posts so the bars do not share a centre line.
+fn add_flight_handrails(
+    mesh: &mut MeshBuilder,
+    start: Vec3,
+    dir: Vec3,
+    side: Vec3,
+    steps: i32,
+    rise: f32,
+    run: f32,
+    half: f32,
+    color: [f32; 3],
+) {
+    let saved = mesh.specular;
+    mesh.specular = 0.06;
+    for sign in [-1.0_f32, 1.0] {
+        // In from the stair edge, clear of the brick piers under the stringers.
+        // Inside the brick pier caps, which sit further out under the stringers.
+        let across = side * (half - 0.38) * sign;
+        let nosing = |step: i32| start + dir * (step as f32 * run) + Vec3::Y * (step as f32 * rise);
+        let low = nosing(0) + across;
+        let high = nosing(steps - 1) + across;
+        add_newel(mesh, low, low.y + HANDRAIL_HEIGHT + 0.06, color);
+        add_newel(mesh, high, high.y + HANDRAIL_HEIGHT + 0.06, color);
+        mesh.add_cylinder(
+            low + Vec3::Y * HANDRAIL_HEIGHT,
+            high + Vec3::Y * HANDRAIL_HEIGHT,
+            0.016,
+            12,
+            color,
         );
-        for step in (0..steps).step_by(2) {
-            let at = start + dir * (step as f32 * run) + Vec3::Y * (step as f32 * rise);
-            mesh.add_cylinder(at + offset, at + offset + Vec3::Y * 0.52, 0.028, 8, iron);
+        mesh.add_cylinder(
+            low + Vec3::Y * 0.10,
+            high + Vec3::Y * 0.10,
+            0.010,
+            10,
+            color,
+        );
+        let outward = side * sign * 0.014;
+        for step in 1..steps - 1 {
+            let at = nosing(step) + across;
+            mesh.add_cylinder(
+                at + Vec3::Y * 0.08,
+                at + Vec3::Y * (HANDRAIL_HEIGHT - 0.01),
+                0.009,
+                8,
+                color,
+            );
+            if step + 1 < steps {
+                let next = nosing(step + 1) + across;
+                mesh.add_cylinder(
+                    at + outward + Vec3::Y * 0.12,
+                    next + outward + Vec3::Y * (HANDRAIL_HEIGHT - 0.04),
+                    0.007,
+                    6,
+                    color,
+                );
+                mesh.add_cylinder(
+                    at + outward + Vec3::Y * (HANDRAIL_HEIGHT - 0.04),
+                    next + outward + Vec3::Y * 0.12,
+                    0.007,
+                    6,
+                    color,
+                );
+            }
         }
     }
+    mesh.specular = saved;
+}
+
+fn add_span_handrails(mesh: &mut MeshBuilder, deck_y: f32, z0: f32, z1: f32) {
+    let color = bridge_green();
+    let y = deck_y + 0.06 + HANDRAIL_HEIGHT;
+    mesh.specular = 0.06;
+    // Outside the lattice posts, so the round rail does not sit in the bars.
+    for (x, outward) in [(BRIDGE_X - 0.85, -1.0_f32), (BRIDGE_X + 0.85, 1.0)] {
+        let rail_x = x + outward * 0.055;
+        mesh.add_cylinder(Vec3::new(rail_x, y, z0), Vec3::new(rail_x, y, z1), 0.016, 12, color);
+        let posts = 8;
+        for i in 0..=posts {
+            let z = z0 + (z1 - z0) * (i as f32 / posts as f32);
+            mesh.add_cylinder(
+                Vec3::new(rail_x, deck_y + 0.08, z),
+                Vec3::new(rail_x, y, z),
+                0.010,
+                8,
+                color,
+            );
+        }
+    }
+    mesh.specular = 0.0;
 }
 
 fn add_beam(mesh: &mut MeshBuilder, a: Vec3, b: Vec3, half: f32, color: [f32; 3]) {
