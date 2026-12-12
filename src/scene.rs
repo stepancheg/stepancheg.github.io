@@ -489,6 +489,71 @@ fn add_trees_and_flowers(mesh: &mut MeshBuilder) {
             scale_color([0.58, 0.56, 0.53], rng.range(0.85, 1.08)),
         );
     }
+    add_horizon_woods(mesh);
+}
+
+/// Ground the lane, the river and the farm will occupy, so the new planting
+/// does not have to be moved when those arrive.
+fn reserved_ground(x: f32, z: f32) -> bool {
+    if z.abs() < 8.0 || in_town(x, z) || on_station_approach(x, z) {
+        return true;
+    }
+    if (x + 70.0).abs() < 14.0 {
+        return true;
+    }
+    if (x - 26.0).abs() < 8.0 && z < -16.0 {
+        return true;
+    }
+    if (-8.0..18.0).contains(&x) && (-92.0..-60.0).contains(&z) {
+        return true;
+    }
+    false
+}
+
+fn add_horizon_woods(mesh: &mut MeshBuilder) {
+    let mut rng = Rng(0x0A55_EED);
+    let woods = [(-78.0, 48.0), (62.0, 55.0), (-48.0, 88.0), (18.0, -108.0), (88.0, -36.0)];
+    for &(cx, cz) in &woods {
+        for _ in 0..9 {
+            let x = cx + rng.range(-11.0, 11.0);
+            let z = cz + rng.range(-9.0, 9.0);
+            if reserved_ground(x, z) {
+                continue;
+            }
+            add_tree(mesh, &mut rng, x, z);
+        }
+    }
+    // A few hedgerows in the open fields, with a tree every so often.
+    add_hedgerow(mesh, &mut rng, -36.0, 18.0, -36.0, 42.0);
+    add_hedgerow(mesh, &mut rng, 40.0, 22.0, 72.0, 22.0);
+    add_hedgerow(mesh, &mut rng, -55.0, -28.0, -55.0, 22.0);
+}
+
+fn add_hedgerow(mesh: &mut MeshBuilder, rng: &mut Rng, x0: f32, z0: f32, x1: f32, z1: f32) {
+    let hedge = [0.18, 0.32, 0.16];
+    let span = Vec3::new(x1 - x0, 0.0, z1 - z0);
+    let length = span.length().max(0.5);
+    let dir = span / length;
+    let mut t = 0.4;
+    let mut n = 0;
+    while t < length - 0.3 {
+        let x = x0 + dir.x * t;
+        let z = z0 + dir.z * t;
+        t += rng.range(0.7, 1.15);
+        n += 1;
+        if reserved_ground(x, z) {
+            continue;
+        }
+        let y = terrain_height(x, z);
+        mesh.add_foliage_ellipsoid(
+            Vec3::new(x, y + 0.28, z),
+            Vec3::new(0.42, rng.range(0.28, 0.42), 0.36),
+            scale_color(hedge, rng.range(0.85, 1.1)),
+        );
+        if n % 5 == 0 {
+            add_tree(mesh, rng, x, z);
+        }
+    }
 }
 
 fn on_track_bed(z: f32) -> bool {
