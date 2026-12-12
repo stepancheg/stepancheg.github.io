@@ -401,21 +401,40 @@ fn add_ground(mesh: &mut MeshBuilder) {
     }
 }
 
+fn field_cell(x: f32, z: f32) -> (i32, i32) {
+    let warp_x = (z * 0.031).sin() * 7.0;
+    let warp_z = (x * 0.027).sin() * 6.0;
+    (
+        ((x + warp_x) / 26.0).floor() as i32,
+        ((z + warp_z) / 22.0).floor() as i32,
+    )
+}
+
 fn ground_color(x: f32, z: f32, height: f32) -> [f32; 3] {
-    let n = hash2(x, z);
-    let lush = [0.34, 0.62, 0.22];
-    let mid = [0.46, 0.70, 0.28];
-    let dry = [0.64, 0.68, 0.30];
-    let mut color = if n < 0.55 {
-        lerp(lush, mid, n / 0.55)
+    let (fx, fz) = field_cell(x, z);
+    let id = hash2(fx as f32 * 3.1, fz as f32 * 2.7);
+    let pasture = [0.29, 0.40, 0.22];
+    let rough = [0.33, 0.41, 0.20];
+    let cool = [0.25, 0.37, 0.26];
+    let hay = [0.46, 0.42, 0.24];
+    let plough = [0.40, 0.30, 0.18];
+    let mut color = if id < 0.52 {
+        lerp(pasture, rough, id / 0.52)
+    } else if id < 0.74 {
+        lerp(rough, cool, (id - 0.52) / 0.22)
+    } else if id < 0.88 {
+        hay
     } else {
-        lerp(mid, dry, (n - 0.55) / 0.45)
+        plough
     };
-    let hill = (height * 0.45).clamp(0.0, 1.0);
-    color = lerp(color, dry, hill * 0.35);
+    // A slow swell inside the field. No fine hash, so the colour does not shimmer.
+    let drift = ((x * 0.04).sin() * (z * 0.035).cos()) * 0.5 + 0.5;
+    color = lerp(color, [0.34, 0.42, 0.22], drift * 0.16);
+    let hill = (height.abs() * 0.4).clamp(0.0, 1.0);
+    color = lerp(color, [0.44, 0.42, 0.26], hill * 0.22);
     let dist = (x * x + z * z).sqrt();
     let fade = smoothstep(90.0, 150.0, dist);
-    lerp(color, [0.58, 0.66, 0.42], fade * 0.3)
+    lerp(color, [0.50, 0.54, 0.38], fade * 0.32)
 }
 
 fn add_tracks(mesh: &mut MeshBuilder) {
@@ -552,6 +571,37 @@ fn add_horizon_woods(mesh: &mut MeshBuilder) {
     add_hedgerow(mesh, &mut rng, -36.0, 18.0, -36.0, 42.0);
     add_hedgerow(mesh, &mut rng, 40.0, 22.0, 72.0, 22.0);
     add_hedgerow(mesh, &mut rng, -55.0, -28.0, -55.0, 22.0);
+    add_field_hedges(mesh);
+}
+
+fn add_field_hedges(mesh: &mut MeshBuilder) {
+    let mut rng = Rng(0xF1E1_D500);
+    let hedge = [0.15, 0.28, 0.14];
+    let mut x = -96.0_f32;
+    while x < 96.0 {
+        let mut z = -108.0_f32;
+        while z < 108.0 {
+            let here = field_cell(x, z);
+            if field_cell(x + 8.0, z) != here && !reserved_ground(x + 4.0, z) {
+                let y = terrain_height(x + 4.0, z);
+                mesh.add_foliage_ellipsoid(
+                    Vec3::new(x + 4.0, y + 0.30, z),
+                    Vec3::new(0.48, rng.range(0.26, 0.40), 0.36),
+                    scale_color(hedge, rng.range(0.9, 1.08)),
+                );
+            }
+            if field_cell(x, z + 8.0) != here && !reserved_ground(x, z + 4.0) {
+                let y = terrain_height(x, z + 4.0);
+                mesh.add_foliage_ellipsoid(
+                    Vec3::new(x, y + 0.30, z + 4.0),
+                    Vec3::new(0.36, rng.range(0.26, 0.40), 0.48),
+                    scale_color(hedge, rng.range(0.9, 1.08)),
+                );
+            }
+            z += 8.0;
+        }
+        x += 8.0;
+    }
 }
 
 fn add_hedgerow(mesh: &mut MeshBuilder, rng: &mut Rng, x0: f32, z0: f32, x1: f32, z1: f32) {
